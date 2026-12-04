@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
-# Run inside the VirtualBox Ubuntu Server VM to configure MySQL for remote WSL connections
+# UNUSED / LEGACY: This project uses database/vm_db_daemon.py (SQLite + TCP JSON-RPC on port 3306), not MySQL Server.
 set -euo pipefail
 
+echo "UNUSED / LEGACY script: This project uses SQLite via database/vm_db_daemon.py." >&2
+echo "Run: python3 database/vm_db_daemon.py (with DB_USER and DB_PASSWORD configured in .env)." >&2
+exit 1
+
 DB_NAME="${DB_NAME:-os_monitor}"
-DB_USER="${DB_USER:-monitor_user}"
-DB_PASS="${DB_PASSWORD:-monitor_pass}"
+DB_USER="${DB_USER:?Set DB_USER in environment}"
+DB_PASS="${DB_PASSWORD:?Set DB_PASSWORD in environment}"
 
 echo "[1/4] Ensuring mysql-server is installed and running..."
 sudo apt-get update -y

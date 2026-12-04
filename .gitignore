@@ -1,0 +1,14 @@
+# Environment secrets
+.env
+
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Local SQLite database files
+*.sqlite3
+*.db
+
+# Scratch / temporary artifacts
+scratch/

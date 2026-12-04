@@ -4,7 +4,9 @@
 import json
 import mimetypes
 import os
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Optional
 from urllib.parse import parse_qs, urlparse
 
 from collector import collect_snapshot
@@ -13,6 +15,38 @@ from db import VMDatabaseBridge
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FRONTEND_DIR = os.path.join(PROJECT_ROOT, "frontend")
 DB_BRIDGE = VMDatabaseBridge()
+_COLLECT_LOCK = threading.Lock()
+RANGE_MINUTES = {"15m": 15, "1h": 60, "24h": 1440}
+
+
+def safe_collect_snapshot() -> dict:
+    with _COLLECT_LOCK:
+        return collect_snapshot()
+
+
+def parse_range_minutes(qs: dict) -> Optional[int]:
+    raw_range = qs.get("range", [None])[0]
+    if raw_range in RANGE_MINUTES:
+        return RANGE_MINUTES[raw_range]
+    raw_min = qs.get("minutes", [None])[0]
+    if raw_min is not None:
+        try:
+            val = int(raw_min)
+            if val > 0:
+                return min(val, 1440 * 30)
+        except ValueError:
+            pass
+    return None
+
+
+def _background_collector(interval_sec: int, stop_event: threading.Event) -> None:
+    while not stop_event.wait(interval_sec):
+        try:
+            snap = safe_collect_snapshot()
+            DB_BRIDGE.run_health_checks(snap)
+            DB_BRIDGE.record_snapshot(snap)
+        except Exception:
+            pass
 
 
 class MonitorRequestHandler(BaseHTTPRequestHandler):
@@ -57,10 +91,13 @@ class MonitorRequestHandler(BaseHTTPRequestHandler):
         route = parsed.path
 
         if route == "/api/dashboard":
-            snap = collect_snapshot()
+            qs = parse_qs(parsed.query)
+            minutes = parse_range_minutes(qs)
+            limit = 3000 if minutes else 20
+            snap = safe_collect_snapshot()
             db_status = DB_BRIDGE.get_status()
             state = DB_BRIDGE.get_dashboard_state(snap)
-            history = DB_BRIDGE.get_recent_snapshots(limit=20)
+            history = DB_BRIDGE.get_recent_snapshots(limit=limit, minutes=minutes)
             self._send_json(
                 {
                     "metrics": snap,
@@ -75,15 +112,20 @@ class MonitorRequestHandler(BaseHTTPRequestHandler):
             return
 
         if route == "/api/metrics":
-            snap = collect_snapshot()
+            snap = safe_collect_snapshot()
             db_status = DB_BRIDGE.get_status()
             self._send_json({"metrics": snap, "database": db_status})
             return
 
         if route == "/api/history":
             qs = parse_qs(parsed.query)
-            limit = int(qs.get("limit", ["20"])[0])
-            rows = DB_BRIDGE.get_recent_snapshots(limit=min(50, max(1, limit)))
+            minutes = parse_range_minutes(qs)
+            default_limit = 3000 if minutes else 20
+            try:
+                limit = int(qs.get("limit", [str(default_limit)])[0])
+            except ValueError:
+                limit = default_limit
+            rows = DB_BRIDGE.get_recent_snapshots(limit=min(3000, max(1, limit)), minutes=minutes)
             self._send_json({"snapshots": rows, "database": DB_BRIDGE.get_status()})
             return
 
@@ -104,7 +146,7 @@ class MonitorRequestHandler(BaseHTTPRequestHandler):
             data = {}
 
         if route == "/api/snapshots/record":
-            snap = collect_snapshot()
+            snap = safe_collect_snapshot()
             saved = DB_BRIDGE.record_snapshot(snap)
             self._send_json({"recorded": saved, "database": DB_BRIDGE.get_status()}, status=201)
             return
@@ -161,11 +203,33 @@ class MonitorRequestHandler(BaseHTTPRequestHandler):
 def main() -> None:
     host = os.environ.get("APP_HOST", "0.0.0.0")
     port = int(os.environ.get("APP_PORT", "8080"))
-    initial_snap = collect_snapshot()
-    DB_BRIDGE.record_snapshot(initial_snap)
+    try:
+        collect_interval = max(1, int(os.environ.get("COLLECT_INTERVAL_SECONDS", "30")))
+    except ValueError:
+        collect_interval = 30
+
     server = ThreadingHTTPServer((host, port), MonitorRequestHandler)
-    print(f"Server Monitoring Dashboard listening on http://{host}:{port}")
-    server.serve_forever()
+    initial_snap = safe_collect_snapshot()
+    DB_BRIDGE.run_health_checks(initial_snap)
+    DB_BRIDGE.record_snapshot(initial_snap)
+
+    stop_event = threading.Event()
+    collector_thread = threading.Thread(
+        target=_background_collector,
+        args=(collect_interval, stop_event),
+        name="snapshot-collector",
+        daemon=True,
+    )
+    collector_thread.start()
+
+    print(f"Server Monitoring Dashboard listening on http://{host}:{port} (auto-collect every {collect_interval}s)")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop_event.set()
+        server.server_close()
 
 
 if __name__ == "__main__":

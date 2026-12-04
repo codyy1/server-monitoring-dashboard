@@ -1,3 +1,2 @@
-mysql-connector-python>=8.3.0
-pymysql>=1.1.0
-python-dotenv>=1.0.1
+# Python 3 standard library only (http.server, socketserver, sqlite3, hmac, threading).
+# Unused MySQL drivers were removed; the VirtualBox VM database uses database/vm_db_daemon.py (SQLite + TCP JSON-lines RPC).

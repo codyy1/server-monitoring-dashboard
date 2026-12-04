@@ -2,9 +2,15 @@
   let pollTimer = null;
   let pollingActive = true;
   let pollIntervalMs = 5000;
+  let selectedRange = "15m";
   let latestProcesses = [];
   let latestSnapshots = [];
   let chartSeries = [];
+  const RANGE_LABELS = {
+    "15m": "last 15 min",
+    "1h": "last 1 hour",
+    "24h": "last 24 hours",
+  };
 
   const els = {
     globalHealthDot: document.getElementById("global-health-dot"),
@@ -59,6 +65,7 @@
     netIpsVal: document.getElementById("net-ips-val"),
 
     chartCanvas: document.getElementById("telemetry-chart"),
+    chartRangeSelect: document.getElementById("chart-range-select"),
     procFilterInput: document.getElementById("proc-filter-input"),
     processTbody: document.getElementById("process-tbody"),
 
@@ -77,6 +84,7 @@
     ruleDisk: document.getElementById("rule-disk"),
     rulesSavedBadge: document.getElementById("rules-saved-badge"),
 
+    historyRangeSelect: document.getElementById("history-range-select"),
     historyCountLabel: document.getElementById("history-count-label"),
     historyTbody: document.getElementById("history-tbody"),
     exportCsvBtn: document.getElementById("export-csv-btn"),
@@ -119,11 +127,17 @@
   });
 
   // Theme toggle
+  function syncThemeButton() {
+    const cur = document.documentElement.getAttribute("data-theme") || "dark";
+    els.themeToggleBtn.textContent = cur === "dark" ? "Light Mode" : "Dark Mode";
+  }
+  syncThemeButton();
+
   els.themeToggleBtn.addEventListener("click", () => {
     const html = document.documentElement;
-    const next = html.getAttribute("data-theme") === "light" ? "dark" : "light";
+    const next = html.getAttribute("data-theme") === "dark" ? "light" : "dark";
     html.setAttribute("data-theme", next);
-    els.themeToggleBtn.textContent = next === "light" ? "Dark Mode" : "Light Mode";
+    syncThemeButton();
     drawChart();
   });
 
@@ -159,21 +173,34 @@
   function drawChart() {
     const canvas = els.chartCanvas;
     if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    const styles = getComputedStyle(document.documentElement);
-    const gridColor = styles.getPropertyValue("--chart-grid").trim() || "#dce2d8";
-    const cpuColor = styles.getPropertyValue("--chart-cpu").trim() || "#b35900";
-    const memColor = styles.getPropertyValue("--chart-mem").trim() || "#157340";
-    const mutedColor = styles.getPropertyValue("--text-muted").trim() || "#455248";
+    const rect = canvas.getBoundingClientRect();
+    const cssW = Math.max(280, Math.floor(rect.width || 720));
+    const cssH = Math.max(200, Math.floor(rect.height || 270));
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    if (canvas.width !== cssW * dpr || canvas.height !== cssH * dpr) {
+      canvas.width = cssW * dpr;
+      canvas.height = cssH * dpr;
+    }
 
-    const w = canvas.width;
-    const h = canvas.height;
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const styles = getComputedStyle(document.documentElement);
+    const gridColor = styles.getPropertyValue("--chart-grid").trim() || "rgba(255,255,255,0.08)";
+    const cpuColor = styles.getPropertyValue("--chart-cpu").trim() || "#2dd4bf";
+    const cpuFill = styles.getPropertyValue("--chart-cpu-fill").trim() || "rgba(45,212,191,0.14)";
+    const memColor = styles.getPropertyValue("--chart-mem").trim() || "#60a5fa";
+    const memFill = styles.getPropertyValue("--chart-mem-fill").trim() || "rgba(96,165,250,0.10)";
+    const mutedColor = styles.getPropertyValue("--text-muted").trim() || "#6b7687";
+
+    const w = cssW;
+    const h = cssH;
     ctx.clearRect(0, 0, w, h);
 
-    const padL = 42;
+    const padL = 44;
     const padR = 16;
     const padT = 16;
-    const padB = 26;
+    const padB = 28;
     const plotW = w - padL - padR;
     const plotH = h - padT - padB;
 
@@ -181,37 +208,104 @@
     ctx.lineWidth = 1;
     ctx.fillStyle = mutedColor;
     ctx.font = "11px monospace";
+    ctx.textAlign = "right";
 
     [0, 25, 50, 75, 100].forEach((val) => {
-      const y = padT + plotH - (val / 100) * plotH;
+      const y = Math.round(padT + plotH - (val / 100) * plotH) + 0.5;
+      ctx.save();
+      ctx.setLineDash(val === 0 ? [] : [3, 4]);
       ctx.beginPath();
       ctx.moveTo(padL, y);
       ctx.lineTo(w - padR, y);
       ctx.stroke();
-      ctx.fillText(`${val}%`, 6, y + 4);
+      ctx.restore();
+      ctx.fillText(`${val}%`, padL - 8, y + 4);
     });
+    ctx.textAlign = "left";
 
-    if (chartSeries.length === 0) return;
+    if (chartSeries.length === 0) {
+      ctx.fillStyle = mutedColor;
+      ctx.font = "13px sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(
+        `No saved readings in the ${RANGE_LABELS[selectedRange] || selectedRange}.`,
+        padL + plotW / 2,
+        padT + plotH / 2
+      );
+      ctx.textAlign = "left";
+      return;
+    }
 
-    const plotLine = (key, color) => {
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 2.4;
-      ctx.beginPath();
-      chartSeries.forEach((pt, idx) => {
+    const plotSeries = (key, strokeCol, fillCol) => {
+      const pts = chartSeries.map((pt, idx) => {
         const x =
           chartSeries.length === 1
             ? padL + plotW / 2
             : padL + (idx / (chartSeries.length - 1)) * plotW;
-        const y = padT + plotH - (Math.min(100, Math.max(0, pt[key])) / 100) * plotH;
-        if (idx === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
+        const clamped = Math.min(100, Math.max(0, pt[key]));
+        const y = padT + plotH - (clamped / 100) * plotH;
+        return { x, y };
+      });
+
+      if (pts.length === 1) {
+        ctx.fillStyle = strokeCol;
+        ctx.beginPath();
+        ctx.arc(pts[0].x, pts[0].y, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        return;
+      }
+
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, padT + plotH);
+      pts.forEach((p) => ctx.lineTo(p.x, p.y));
+      ctx.lineTo(pts[pts.length - 1].x, padT + plotH);
+      ctx.closePath();
+      ctx.fillStyle = fillCol;
+      ctx.fill();
+
+      ctx.strokeStyle = strokeCol;
+      ctx.lineWidth = 2;
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      pts.forEach((p, idx) => {
+        if (idx === 0) ctx.moveTo(p.x, p.y);
+        else ctx.lineTo(p.x, p.y);
       });
       ctx.stroke();
+
+      const last = pts[pts.length - 1];
+      ctx.fillStyle = strokeCol;
+      ctx.beginPath();
+      ctx.arc(last.x, last.y, 3.5, 0, Math.PI * 2);
+      ctx.fill();
     };
 
-    plotLine("cpu", cpuColor);
-    plotLine("mem", memColor);
+    plotSeries("mem", memColor, memFill);
+    plotSeries("cpu", cpuColor, cpuFill);
+
+    const formatTick = (ts) => {
+      if (!ts) return "";
+      const parts = String(ts).split(" ");
+      return parts.length > 1 ? parts[1] : String(ts);
+    };
+    ctx.fillStyle = mutedColor;
+    ctx.font = "11px monospace";
+    ctx.textAlign = "left";
+    ctx.fillText(formatTick(chartSeries[0].ts), padL, h - 6);
+    if (chartSeries.length > 2) {
+      const mid = chartSeries[Math.floor(chartSeries.length / 2)];
+      ctx.textAlign = "center";
+      ctx.fillText(formatTick(mid.ts), padL + plotW / 2, h - 6);
+    }
+    if (chartSeries.length > 1) {
+      ctx.textAlign = "right";
+      ctx.fillText(formatTick(chartSeries[chartSeries.length - 1].ts), w - padR, h - 6);
+      ctx.textAlign = "left";
+    }
   }
+
+  window.addEventListener("resize", () => drawChart());
 
   function renderProcesses() {
     const query = (els.procFilterInput.value || "").trim().toLowerCase();
@@ -234,9 +328,9 @@
       <tr>
         <td><strong>${p.command}</strong></td>
         <td class="mono-value">${p.user}</td>
-        <td class="mono-value">${p.cpu.toFixed(1)}%</td>
-        <td class="mono-value">${p.mem.toFixed(1)}%</td>
-        <td class="mono-value">#${p.pid}</td>
+        <td class="mono-value num-col">${p.cpu.toFixed(1)}%</td>
+        <td class="mono-value num-col">${p.mem.toFixed(1)}%</td>
+        <td class="mono-value num-col">#${p.pid}</td>
       </tr>`
       )
       .join("");
@@ -249,28 +343,43 @@
     els.fleetSummaryBadge.textContent = `${servers.length} Servers`;
 
     if (servers.length === 0) {
-      els.serversTbody.innerHTML = `<tr><td colspan="8" class="state-cell">No servers added yet. Use the form on the right to add one.</td></tr>`;
+      els.serversTbody.innerHTML = `<tr><td colspan="9" class="state-cell">No servers added yet. Use the form on the right to add one.</td></tr>`;
       return;
     }
 
     els.serversTbody.innerHTML = servers
-      .map(
-        (s) => `
+      .map((s) => {
+        const badgeClass =
+          s.status === "ONLINE" ? "online" : s.status === "OFFLINE" ? "offline" : "warn";
+        const statusLabel = s.status || "UNCHECKED";
+        const cpuText =
+          s.cpu_percent !== null && s.cpu_percent !== undefined
+            ? `${Number(s.cpu_percent).toFixed(1)}%`
+            : "--";
+        const memText =
+          s.mem_percent !== null && s.mem_percent !== undefined
+            ? `${Number(s.mem_percent).toFixed(1)}%`
+            : "--";
+        const latText =
+          s.latency_ms !== null && s.latency_ms !== undefined ? `${s.latency_ms} ms` : "--";
+        const seenText = s.last_seen ? s.last_seen : "Never";
+        return `
       <tr>
         <td>
-          <span class="status-badge ${s.status === "ONLINE" ? "online" : "offline"}">${s.status}</span>
+          <span class="status-badge ${badgeClass}">${statusLabel}</span>
         </td>
         <td><strong>${s.name}</strong><br><small class="muted-small">${s.os_type}</small></td>
         <td class="mono-value">${s.ip_address}<br><small class="muted-small">${s.hostname}</small></td>
         <td>${s.role}<br><small class="muted-small">${s.environment}</small></td>
-        <td class="mono-value">${Number(s.cpu_percent || 0).toFixed(1)}%</td>
-        <td class="mono-value">${Number(s.mem_percent || 0).toFixed(1)}%</td>
-        <td class="mono-value">${s.latency_ms !== null && s.latency_ms !== undefined ? `${s.latency_ms} ms` : "--"}</td>
+        <td class="mono-value num-col">${cpuText}</td>
+        <td class="mono-value num-col">${memText}</td>
+        <td class="mono-value num-col">${latText}</td>
+        <td class="mono-value">${seenText}</td>
         <td>
           <button type="button" class="btn btn-secondary btn-sm delete-server-btn" data-id="${s.id}">Remove</button>
         </td>
-      </tr>`
-      )
+      </tr>`;
+      })
       .join("");
 
     els.serversTbody.querySelectorAll(".delete-server-btn").forEach((btn) => {
@@ -295,21 +404,38 @@
     }
 
     els.servicesTbody.innerHTML = services
-      .map(
-        (svc) => `
+      .map((svc) => {
+        const badgeClass =
+          svc.status === "ONLINE" ? "online" : svc.status === "OFFLINE" ? "offline" : "warn";
+        const statusText =
+          svc.status === "ONLINE"
+            ? "OPEN / OK"
+            : svc.status === "OFFLINE"
+              ? "UNREACHABLE"
+              : "PENDING CHECK";
+        const latText =
+          svc.latency_ms !== null && svc.latency_ms !== undefined
+            ? `${svc.latency_ms} ms`
+            : svc.status === "OFFLINE"
+              ? "Timed out"
+              : "--";
+        const checkedNote = svc.last_checked
+          ? `<br><small class="muted-small">${svc.last_checked}</small>`
+          : "";
+        return `
       <tr>
         <td>
-          <span class="status-badge ${svc.status === "ONLINE" ? "online" : "offline"}">${svc.status === "ONLINE" ? "OPEN / OK" : "UNREACHABLE"}</span>
+          <span class="status-badge ${badgeClass}">${statusText}</span>
         </td>
         <td><strong>${svc.service_name}</strong></td>
         <td class="mono-value">${svc.host}:${svc.port}</td>
         <td>${svc.protocol}</td>
-        <td class="mono-value">${svc.latency_ms !== null && svc.latency_ms !== undefined ? `${svc.latency_ms} ms` : "Timed out"}</td>
+        <td class="mono-value num-col">${latText}${checkedNote}</td>
         <td>
           <button type="button" class="btn btn-secondary btn-sm delete-service-btn" data-id="${svc.id}">Remove</button>
         </td>
-      </tr>`
-      )
+      </tr>`;
+      })
       .join("");
 
     els.servicesTbody.querySelectorAll(".delete-service-btn").forEach((btn) => {
@@ -351,9 +477,11 @@
         <td class="mono-value">${a.created_at}</td>
         <td>
           ${
-            a.acknowledged
-              ? `<span class="muted-small">Resolved</span>`
-              : `<button type="button" class="btn btn-secondary btn-sm ack-alert-btn" data-id="${a.id}">Mark Resolved</button>`
+            a.auto_resolved
+              ? `<span class="status-badge online">Recovered</span>${a.resolved_at ? `<br><small class="muted-small mono-value">${a.resolved_at}</small>` : ""}`
+              : a.acknowledged
+                ? `<span class="muted-small">Resolved</span>`
+                : `<button type="button" class="btn btn-secondary btn-sm ack-alert-btn" data-id="${a.id}">Mark Resolved</button>`
           }
         </td>
       </tr>`
@@ -374,33 +502,39 @@
   }
 
   function renderDatabaseStatus(db, m) {
+    const authed = Boolean(db.db_authenticated ?? db.mysql_authenticated);
     els.dbEndpointVal.textContent = `${db.host}:${db.port} (${db.database})`;
     els.dbTcpVal.textContent = db.tcp_reachable ? "OPEN (Reachable)" : "CLOSED / UNREACHABLE";
-    els.dbAuthVal.textContent = db.mysql_authenticated ? "LOGGED IN" : "NOT LOGGED IN";
+    els.dbAuthVal.textContent = authed ? "LOGGED IN" : "NOT LOGGED IN";
     els.dbLatencyVal.textContent = `${db.latency_ms} ms`;
     els.kpiDbLatency.textContent = `DB Ping: ${db.latency_ms} ms`;
     els.dbRowsVal.textContent = String(db.stored_snapshots);
-    els.dbModeBadge.textContent = db.mysql_authenticated ? "Connected to VM DB" : "Local Buffer";
+    els.dbModeBadge.textContent = authed ? "Connected to VM SQLite DB" : "Local Buffer";
+    if (els.dbUserInput && document.activeElement !== els.dbUserInput && !els.dbUserInput.value && db.user) {
+      els.dbUserInput.value = db.user;
+    }
 
     els.archWslDetail.textContent = `${m.host.hostname} (${m.host.distro}) · IP ${m.host.wsl_ip}`;
     els.archBridgeBadge.textContent = `Port ${db.port} · ${db.latency_ms} ms`;
 
-    if (db.mysql_authenticated) {
+    if (authed) {
       els.vmDbPillBadge.className = "status-badge online";
-      els.vmDbPillBadge.textContent = "VM DB Connected";
+      els.vmDbPillBadge.textContent = "Connected";
       els.archVmBadge.className = "status-badge online";
       els.archVmBadge.textContent = "CONNECTED";
-      els.archVmDetail.textContent = `Saving records to '${db.database}' inside VirtualBox VM (${db.stored_snapshots} saved).`;
-      els.dbErrorNote.textContent = `Successfully connected to VirtualBox VM database '${db.database}' at ${db.host}:${db.port}.`;
-      els.plainHealthSummary.textContent = `All systems healthy — WSL2 Linux Server (${m.cpu_percent.toFixed(1)}% CPU, ${m.memory.percent.toFixed(1)}% RAM) is actively syncing to your VirtualBox VM Database (${db.stored_snapshots} saved records).`;
+      els.archVmDetail.textContent = `Saving records to SQLite DB '${db.database}' inside VirtualBox VM (${db.stored_snapshots} saved).`;
+      els.dbErrorNote.textContent = `Successfully connected to VirtualBox VM SQLite database '${db.database}' at ${db.host}:${db.port}.`;
+      els.plainHealthSummary.textContent = `All systems healthy — WSL2 Linux Server (${m.cpu_percent.toFixed(1)}% CPU, ${m.memory.percent.toFixed(1)}% RAM) is actively syncing to your VirtualBox VM SQLite Database (${db.stored_snapshots} saved records).`;
     } else {
       els.vmDbPillBadge.className = "status-badge warn";
-      els.vmDbPillBadge.textContent = "Buffering Locally";
+      els.vmDbPillBadge.textContent = "Buffering";
       els.archVmBadge.className = "status-badge warn";
       els.archVmBadge.textContent = "BUFFER MODE";
-      els.archVmDetail.textContent = "VM port 3306 unreachable; temporarily saving readings in WSL memory.";
+      els.archVmDetail.textContent = db.tcp_reachable
+        ? `VM port ${db.port} reachable, but authentication failed; buffering readings in WSL memory.`
+        : `VM port ${db.port} unreachable; temporarily saving readings in WSL memory.`;
       els.dbErrorNote.textContent = db.error || "VM database unreachable; buffering in local memory.";
-      els.plainHealthSummary.textContent = `WSL2 Linux Server is healthy (${m.cpu_percent.toFixed(1)}% CPU), temporarily buffering readings until the VirtualBox VM Database reconnects.`;
+      els.plainHealthSummary.textContent = `WSL2 Linux Server is healthy (${m.cpu_percent.toFixed(1)}% CPU), temporarily buffering readings until the VirtualBox VM SQLite Database reconnects.`;
     }
   }
 
@@ -408,30 +542,50 @@
     latestSnapshots = rows || [];
     els.navHistoryCount.textContent = String(latestSnapshots.length);
     els.historyCountLabel.textContent = `${latestSnapshots.length} saved readings`;
+    chartSeries = [...latestSnapshots]
+      .reverse()
+      .map((r) => ({
+        ts: r.recorded_at,
+        cpu: Number(r.cpu_percent || 0),
+        mem: Number(r.mem_percent || 0),
+      }));
+    drawChart();
     if (latestSnapshots.length === 0) {
-      els.historyTbody.innerHTML = `<tr><td colspan="8" class="state-cell">No readings saved yet. Click "Save Reading to VM Database" in the top right.</td></tr>`;
+      els.historyTbody.innerHTML = `<tr><td colspan="8" class="state-cell">No readings saved in the ${RANGE_LABELS[selectedRange] || selectedRange}. Click "Record Snapshot" or wait for the next auto-collection cycle.</td></tr>`;
       return;
     }
     els.historyTbody.innerHTML = latestSnapshots
       .map(
         (r) => `
       <tr>
-        <td class="mono-value">#${r.id}</td>
+        <td class="mono-value num-col">#${r.id}</td>
         <td class="mono-value">${r.recorded_at}</td>
         <td><strong>${r.hostname}</strong></td>
-        <td class="mono-value">${Number(r.cpu_percent).toFixed(1)}%</td>
-        <td class="mono-value">${Number(r.load_1m).toFixed(2)}</td>
-        <td class="mono-value">${r.mem_used_mb} / ${r.mem_total_mb} MB (${Number(r.mem_percent).toFixed(1)}%)</td>
-        <td class="mono-value">${r.disk_used_gb} / ${r.disk_total_gb} GB (${Number(r.disk_percent).toFixed(1)}%)</td>
-        <td><span class="status-badge ${r.storage_target === "vm_mysql" ? "online" : "warn"}">${r.storage_target === "vm_mysql" ? "VirtualBox VM DB" : "WSL Buffer"}</span></td>
+        <td class="mono-value num-col">${Number(r.cpu_percent).toFixed(1)}%</td>
+        <td class="mono-value num-col">${Number(r.load_1m).toFixed(2)}</td>
+        <td class="mono-value num-col">${r.mem_used_mb} / ${r.mem_total_mb} MB (${Number(r.mem_percent).toFixed(1)}%)</td>
+        <td class="mono-value num-col">${r.disk_used_gb} / ${r.disk_total_gb} GB (${Number(r.disk_percent).toFixed(1)}%)</td>
+        <td><span class="status-badge ${r.storage_target === "vm_sqlite" || r.storage_target === "vm_mysql" ? "online" : "warn"}">${r.storage_target === "vm_sqlite" || r.storage_target === "vm_mysql" ? "VirtualBox VM SQLite DB" : "WSL Buffer"}</span></td>
       </tr>`
       )
       .join("");
   }
 
+  async function fetchHistory() {
+    els.historyTbody.innerHTML = `<tr><td colspan="8" class="state-cell">Loading saved database records...</td></tr>`;
+    try {
+      const res = await fetch(`/api/history?range=${encodeURIComponent(selectedRange)}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      renderHistory(data.snapshots || []);
+    } catch (err) {
+      els.historyTbody.innerHTML = `<tr><td colspan="8" class="state-cell">Unable to load history: ${err.message}</td></tr>`;
+    }
+  }
+
   async function fetchDashboard() {
     try {
-      const res = await fetch("/api/dashboard");
+      const res = await fetch(`/api/dashboard?range=${encodeURIComponent(selectedRange)}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
 
@@ -445,18 +599,18 @@
 
       els.cpuPercentVal.textContent = `${m.cpu_percent.toFixed(1)}%`;
       updateMeter(els.cpuFill, els.cpuMeterBar, els.cpuStateBadge, m.cpu_percent, {
-        ok: "Low / Normal Load",
-        warn: "Moderate Load",
-        crit: "Heavy CPU Load",
+        ok: "Normal",
+        warn: "Elevated",
+        crit: "Heavy Load",
       });
-      els.cpuCoresVal.textContent = `${h.cpu_cores} CPU Cores`;
+      els.cpuCoresVal.textContent = `${h.cpu_cores} Cores`;
       els.loadAvgVal.textContent = h.load_avg.join(" / ");
 
       els.memPercentVal.textContent = `${m.memory.percent.toFixed(1)}%`;
       updateMeter(els.memFill, els.memMeterBar, els.memStateBadge, m.memory.percent, {
-        ok: "Plenty of Free RAM",
-        warn: "Moderate RAM Use",
-        crit: "Low Free Memory",
+        ok: "Healthy",
+        warn: "Moderate",
+        crit: "Low Free",
       });
       els.memFreeVal.textContent = `${m.memory.available_mb} MB Free`;
       els.memUsedVal.textContent = `${m.memory.used_mb} / ${m.memory.total_mb} MB`;
@@ -464,9 +618,9 @@
 
       els.diskPercentVal.textContent = `${m.disk.percent.toFixed(1)}%`;
       updateMeter(els.diskFill, els.diskMeterBar, els.diskStateBadge, m.disk.percent, {
-        ok: "Plenty of Disk Space",
-        warn: "Disk Filling Up",
-        crit: "Disk Almost Full",
+        ok: "Healthy",
+        warn: "Filling Up",
+        crit: "Almost Full",
       });
       els.diskUsedVal.textContent = `${m.disk.used_gb} / ${m.disk.total_gb} GB`;
       els.diskFreeVal.textContent = `${m.disk.free_gb} GB Free`;
@@ -475,10 +629,6 @@
       els.netRateVal.textContent = `${totalRate} KB/s`;
       els.netRxTxVal.textContent = `${m.network.rx_rate_kbps} KB/s down · ${m.network.tx_rate_kbps} KB/s up`;
       els.netIpsVal.textContent = `${h.wsl_ip} ➔ ${h.windows_host_gateway}`;
-
-      chartSeries.push({ ts: m.timestamp, cpu: m.cpu_percent, mem: m.memory.percent });
-      if (chartSeries.length > 24) chartSeries = chartSeries.slice(-24);
-      drawChart();
 
       latestProcesses = m.processes || [];
       renderProcesses();
@@ -502,7 +652,7 @@
 
   els.togglePollBtn.addEventListener("click", () => {
     pollingActive = !pollingActive;
-    els.togglePollBtn.textContent = pollingActive ? "Pause Live Updates" : "Resume Live Updates";
+    els.togglePollBtn.textContent = pollingActive ? "Pause" : "Resume";
     if (pollingActive) fetchDashboard();
     schedulePolling();
   });
@@ -511,6 +661,16 @@
     pollIntervalMs = Number(e.target.value) || 5000;
     schedulePolling();
   });
+
+  function onRangeChange(e) {
+    selectedRange = e.target.value || "15m";
+    if (els.chartRangeSelect) els.chartRangeSelect.value = selectedRange;
+    if (els.historyRangeSelect) els.historyRangeSelect.value = selectedRange;
+    fetchHistory();
+  }
+
+  if (els.chartRangeSelect) els.chartRangeSelect.addEventListener("change", onRangeChange);
+  if (els.historyRangeSelect) els.historyRangeSelect.addEventListener("change", onRangeChange);
 
   els.recordSnapshotBtn.addEventListener("click", async () => {
     els.recordSnapshotBtn.disabled = true;

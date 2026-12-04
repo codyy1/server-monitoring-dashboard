@@ -1,4 +1,6 @@
--- Database schema for the VirtualBox VM MySQL Server
+-- UNUSED / LEGACY: Kept for reference only.
+-- The active database layer is SQLite-backed and auto-initialized by database/vm_db_daemon.py.
+-- Original MySQL prototype schema below:
 CREATE DATABASE IF NOT EXISTS os_monitor
   CHARACTER SET utf8mb4
   COLLATE utf8mb4_unicode_ci;
