@@ -9,11 +9,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Optional
 from urllib.parse import parse_qs, urlparse
 
-from collector import collect_snapshot
+from collector import collect_snapshot, get_local_system_logs, signal_local_process
 from db import VMDatabaseBridge
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FRONTEND_DIR = os.path.join(PROJECT_ROOT, "frontend")
+FRONTEND_DIR = os.path.abspath(os.path.join(PROJECT_ROOT, "frontend"))
 DB_BRIDGE = VMDatabaseBridge()
 _COLLECT_LOCK = threading.Lock()
 RANGE_MINUTES = {"15m": 15, "1h": 60, "24h": 1440}
@@ -66,9 +66,14 @@ class MonitorRequestHandler(BaseHTTPRequestHandler):
         if rel_path in ("", "/"):
             rel_path = "index.html"
         clean_path = os.path.normpath(rel_path.lstrip("/"))
-        full_path = os.path.join(FRONTEND_DIR, clean_path)
+        full_path = os.path.abspath(os.path.join(FRONTEND_DIR, clean_path))
 
-        if not full_path.startswith(FRONTEND_DIR) or not os.path.isfile(full_path):
+        try:
+            in_frontend = os.path.commonpath([FRONTEND_DIR, full_path]) == FRONTEND_DIR
+        except ValueError:
+            in_frontend = False
+
+        if not in_frontend or not os.path.isfile(full_path):
             self._send_json({"error": "Not found"}, status=404)
             return
 
@@ -93,14 +98,40 @@ class MonitorRequestHandler(BaseHTTPRequestHandler):
         if route == "/api/dashboard":
             qs = parse_qs(parsed.query)
             minutes = parse_range_minutes(qs)
+            requested_node = (qs.get("node", ["wsl"])[0] or "wsl").strip().lower()
             limit = 3000 if minutes else 20
-            snap = safe_collect_snapshot()
+
+            wsl_snap = safe_collect_snapshot()
             db_status = DB_BRIDGE.get_status()
-            state = DB_BRIDGE.get_dashboard_state(snap)
+            vm_snap = DB_BRIDGE.get_vm_metrics() if db_status.get("db_authenticated") else None
+
+            active_node = "vm" if (requested_node == "vm" and vm_snap is not None) else "wsl"
+            active_metrics = vm_snap if active_node == "vm" else wsl_snap
+
+            nodes = [
+                {
+                    "id": "wsl",
+                    "label": f"WSL2 ({wsl_snap['host']['hostname']})",
+                    "distro": wsl_snap["host"]["distro"],
+                    "online": True,
+                },
+                {
+                    "id": "vm",
+                    "label": f"VirtualBox VM ({vm_snap['host']['hostname']})" if vm_snap else "VirtualBox VM (Offline)",
+                    "distro": vm_snap["host"]["distro"] if vm_snap else "Unavailable",
+                    "online": vm_snap is not None,
+                },
+            ]
+
+            state = DB_BRIDGE.get_dashboard_state(wsl_snap, vm_snapshot=vm_snap)
             history = DB_BRIDGE.get_recent_snapshots(limit=limit, minutes=minutes)
             self._send_json(
                 {
-                    "metrics": snap,
+                    "active_node": active_node,
+                    "nodes": nodes,
+                    "metrics": active_metrics,
+                    "wsl_metrics": wsl_snap,
+                    "vm_online": vm_snap is not None,
                     "database": db_status,
                     "servers": state["servers"],
                     "services": state["services"],
@@ -129,6 +160,22 @@ class MonitorRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"snapshots": rows, "database": DB_BRIDGE.get_status()})
             return
 
+        if route == "/api/logs":
+            qs = parse_qs(parsed.query)
+            source = (qs.get("source", ["wsl"])[0] or "wsl").strip().lower()
+            try:
+                lines_n = min(200, max(10, int(qs.get("lines", ["80"])[0])))
+            except ValueError:
+                lines_n = 80
+            if source == "vm":
+                lines = DB_BRIDGE.get_vm_logs(lines_n)
+            else:
+                app_logs = DB_BRIDGE.get_app_logs(lines_n)
+                sys_logs = get_local_system_logs(max(20, lines_n // 2))
+                lines = app_logs + ([""] + sys_logs if sys_logs else [])
+            self._send_json({"source": source, "lines": lines[-lines_n:]})
+            return
+
         if route == "/api/db/status":
             self._send_json({"database": DB_BRIDGE.get_status()})
             return
@@ -151,9 +198,20 @@ class MonitorRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"recorded": saved, "database": DB_BRIDGE.get_status()}, status=201)
             return
 
+        if route == "/api/probe/now":
+            snap = safe_collect_snapshot()
+            res = DB_BRIDGE.probe_now(snap)
+            self._send_json({"result": res})
+            return
+
         if route == "/api/servers":
             res = DB_BRIDGE.add_server(data)
             self._send_json({"result": res}, status=201)
+            return
+
+        if route == "/api/servers/update":
+            res = DB_BRIDGE.update_server(data)
+            self._send_json({"result": res})
             return
 
         if route == "/api/servers/delete":
@@ -164,6 +222,11 @@ class MonitorRequestHandler(BaseHTTPRequestHandler):
         if route == "/api/services":
             res = DB_BRIDGE.add_service(data)
             self._send_json({"result": res}, status=201)
+            return
+
+        if route == "/api/services/update":
+            res = DB_BRIDGE.update_service(data)
+            self._send_json({"result": res})
             return
 
         if route == "/api/services/delete":
@@ -183,6 +246,32 @@ class MonitorRequestHandler(BaseHTTPRequestHandler):
 
         if route == "/api/alerts/ack":
             res = DB_BRIDGE.ack_alert(int(data.get("id", 0)))
+            self._send_json({"result": res})
+            return
+
+        if route == "/api/alerts/ack-all":
+            res = DB_BRIDGE.ack_all_alerts()
+            self._send_json({"result": res})
+            return
+
+        if route == "/api/alerts/webhook-test":
+            res = DB_BRIDGE.test_webhook(data.get("webhook_url"))
+            self._send_json({"result": res})
+            return
+
+        if route == "/api/processes/signal":
+            pid = int(data.get("pid", 0))
+            node = str(data.get("node", "wsl")).strip().lower()
+            if node == "vm":
+                res = DB_BRIDGE.signal_vm_process(pid)
+            else:
+                res = signal_local_process(pid)
+                DB_BRIDGE.add_log(f"Process SIGTERM (wsl pid={pid}): {'OK' if res.get('ok') else res.get('error')}")
+            self._send_json({"result": res})
+            return
+
+        if route == "/api/db/prune":
+            res = DB_BRIDGE.prune_now(data.get("retention_days"))
             self._send_json({"result": res})
             return
 
@@ -209,6 +298,7 @@ def main() -> None:
         collect_interval = 30
 
     server = ThreadingHTTPServer((host, port), MonitorRequestHandler)
+    DB_BRIDGE.add_log(f"Dashboard server started on http://{host}:{port} (interval={collect_interval}s)")
     initial_snap = safe_collect_snapshot()
     DB_BRIDGE.run_health_checks(initial_snap)
     DB_BRIDGE.record_snapshot(initial_snap)
@@ -222,7 +312,7 @@ def main() -> None:
     )
     collector_thread.start()
 
-    print(f"Server Monitoring Dashboard listening on http://{host}:{port} (auto-collect every {collect_interval}s)")
+    print(f"Server Monitoring Dashboard listening on http://{host}:{port} (auto-collect every {collect_interval}s)", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

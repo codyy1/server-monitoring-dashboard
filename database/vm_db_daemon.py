@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
-"""SQLite-backed TCP JSON-RPC Database Daemon running inside the Ubuntu Server VirtualBox VM on port 3306."""
+"""SQLite-backed TCP JSON-RPC Database & Telemetry Daemon running inside the VirtualBox VM on port 3306."""
 
 import hmac
 import json
 import os
+import platform
+import shutil
+import signal
 import socket
 import socketserver
 import sqlite3
-from typing import Tuple
+import subprocess
+import threading
+import time
+from typing import Any, Dict, List, Optional, Tuple
 
 
 def load_env_file(filepath: str) -> None:
@@ -31,6 +37,20 @@ load_env_file(os.path.join(os.getcwd(), ".env"))
 load_env_file(os.path.expanduser("~/.env"))
 
 DB_FILE = os.path.expanduser(os.environ.get("VM_DB_FILE", "~/os_monitor.sqlite3"))
+DAEMON_LOG_FILE = os.path.expanduser(os.environ.get("VM_DAEMON_LOG", "~/vm_db_daemon.log"))
+
+_TELEMETRY_LOCK = threading.Lock()
+_PREV_CPU_ALL: Optional[List[int]] = None
+_PREV_CPU_CORES: Dict[str, List[int]] = {}
+_PREV_NET_BYTES: Optional[Tuple[int, int]] = None
+_PREV_NET_TS: Optional[float] = None
+
+
+def open_db() -> sqlite3.Connection:
+    conn = sqlite3.connect(DB_FILE, timeout=10.0)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=5000")
+    return conn
 
 
 def verify_credentials(req: dict) -> Tuple[bool, str]:
@@ -78,26 +98,335 @@ def _severity_rank(sev: str) -> int:
     return 0
 
 
-def evaluate_alert_rules(cur: sqlite3.Cursor, p: dict, cooldown_seconds: int) -> None:
-    cur.execute("SELECT cpu_warn, mem_warn, disk_warn FROM alert_rules WHERE id = 1")
+# ---- VM LOCAL TELEMETRY COLLECTOR (/proc + ps) ----
+
+def _read_proc_stat() -> Tuple[List[int], Dict[str, List[int]]]:
+    overall: List[int] = []
+    cores: Dict[str, List[int]] = {}
+    try:
+        with open("/proc/stat", "r", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("cpu "):
+                    overall = [int(x) for x in line.strip().split()[1:]]
+                elif line.startswith("cpu"):
+                    parts = line.strip().split()
+                    if parts[0][3:].isdigit():
+                        cores[parts[0]] = [int(x) for x in parts[1:]]
+                else:
+                    break
+    except OSError:
+        pass
+    return overall, cores
+
+
+def _calc_cpu_delta(prev: List[int], curr: List[int]) -> float:
+    if not prev or not curr or len(prev) < 4 or len(curr) < 4:
+        return 0.0
+    idle_prev = prev[3] + (prev[4] if len(prev) > 4 else 0)
+    idle_curr = curr[3] + (curr[4] if len(curr) > 4 else 0)
+    total_diff = sum(curr) - sum(prev)
+    idle_diff = idle_curr - idle_prev
+    if total_diff <= 0:
+        return 0.0
+    return round(max(0.0, min(100.0, (1.0 - idle_diff / total_diff) * 100.0)), 1)
+
+
+def collect_vm_snapshot() -> Dict[str, Any]:
+    global _PREV_CPU_ALL, _PREV_CPU_CORES, _PREV_NET_BYTES, _PREV_NET_TS
+    with _TELEMETRY_LOCK:
+        overall, cores = _read_proc_stat()
+        if _PREV_CPU_ALL is None and overall:
+            _PREV_CPU_ALL = overall
+            _PREV_CPU_CORES = cores
+            time.sleep(0.08)
+            overall, cores = _read_proc_stat()
+
+        cpu_pct = _calc_cpu_delta(_PREV_CPU_ALL or [], overall)
+        per_core: List[float] = []
+        for cname in sorted(cores.keys(), key=lambda c: int(c[3:])):
+            per_core.append(_calc_cpu_delta(_PREV_CPU_CORES.get(cname, []), cores[cname]))
+        _PREV_CPU_ALL = overall
+        _PREV_CPU_CORES = cores
+
+        # Memory
+        mem_raw: Dict[str, int] = {}
+        try:
+            with open("/proc/meminfo", "r", encoding="utf-8") as fh:
+                for line in fh:
+                    if ":" in line:
+                        k, v = line.split(":", 1)
+                        parts = v.strip().split()
+                        if parts and parts[0].isdigit():
+                            mem_raw[k.strip()] = int(parts[0])
+        except OSError:
+            pass
+        total_kb = mem_raw.get("MemTotal", 0)
+        avail_kb = mem_raw.get("MemAvailable", mem_raw.get("MemFree", 0))
+        used_kb = max(0, total_kb - avail_kb)
+        swap_total_kb = mem_raw.get("SwapTotal", 0)
+        swap_free_kb = mem_raw.get("SwapFree", 0)
+        memory = {
+            "total_mb": round(total_kb / 1024),
+            "used_mb": round(used_kb / 1024),
+            "available_mb": round(avail_kb / 1024),
+            "percent": round((used_kb / total_kb) * 100.0, 1) if total_kb > 0 else 0.0,
+            "swap_total_mb": round(swap_total_kb / 1024),
+            "swap_used_mb": round(max(0, swap_total_kb - swap_free_kb) / 1024),
+        }
+
+        # Disks (root + real mounts)
+        skip_fs = {
+            "proc", "sysfs", "devtmpfs", "devpts", "tmpfs", "cgroup", "cgroup2",
+            "pstore", "securityfs", "debugfs", "tracefs", "configfs", "fusectl",
+            "mqueue", "hugetlbfs", "autofs", "squashfs", "overlay", "nsfs", "binfmt_misc",
+        }
+        disks: List[Dict[str, Any]] = []
+        seen_mounts = set()
+        try:
+            with open("/proc/mounts", "r", encoding="utf-8") as fh:
+                for line in fh:
+                    parts = line.split()
+                    if len(parts) < 3:
+                        continue
+                    dev, mnt, fstype = parts[0], parts[1], parts[2]
+                    if fstype in skip_fs or mnt in seen_mounts:
+                        continue
+                    if mnt.startswith(("/proc", "/sys", "/dev", "/run", "/snap")):
+                        continue
+                    try:
+                        usage = shutil.disk_usage(mnt)
+                        if usage.total <= 0:
+                            continue
+                        seen_mounts.add(mnt)
+                        disks.append({
+                            "mount": mnt,
+                            "fs_type": fstype,
+                            "device": dev,
+                            "total_gb": round(usage.total / (1024 ** 3), 2),
+                            "used_gb": round(usage.used / (1024 ** 3), 2),
+                            "free_gb": round(usage.free / (1024 ** 3), 2),
+                            "percent": round((usage.used / usage.total) * 100.0, 1),
+                        })
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+        root_disk = next((d for d in disks if d["mount"] == "/"), None)
+        if root_disk is None:
+            try:
+                usage = shutil.disk_usage("/")
+                root_disk = {
+                    "mount": "/",
+                    "fs_type": "ext4",
+                    "device": "/",
+                    "total_gb": round(usage.total / (1024 ** 3), 2),
+                    "used_gb": round(usage.used / (1024 ** 3), 2),
+                    "free_gb": round(usage.free / (1024 ** 3), 2),
+                    "percent": round((usage.used / usage.total) * 100.0, 1) if usage.total > 0 else 0.0,
+                }
+                disks.insert(0, root_disk)
+            except OSError:
+                root_disk = {"mount": "/", "total_gb": 0.0, "used_gb": 0.0, "free_gb": 0.0, "percent": 0.0}
+
+        # Network
+        rx_total = 0
+        tx_total = 0
+        interfaces: List[Dict[str, Any]] = []
+        try:
+            with open("/proc/net/dev", "r", encoding="utf-8") as fh:
+                for line in fh.readlines()[2:]:
+                    if ":" not in line:
+                        continue
+                    iface, data = line.split(":", 1)
+                    iface = iface.strip()
+                    fields = data.split()
+                    if len(fields) >= 9:
+                        rx_b = int(fields[0])
+                        tx_b = int(fields[8])
+                        if iface != "lo":
+                            rx_total += rx_b
+                            tx_total += tx_b
+                        interfaces.append({
+                            "interface": iface,
+                            "rx_mb": round(rx_b / (1024 * 1024), 2),
+                            "tx_mb": round(tx_b / (1024 * 1024), 2),
+                        })
+        except OSError:
+            pass
+        now = time.time()
+        rx_rate = 0.0
+        tx_rate = 0.0
+        if _PREV_NET_BYTES is not None and _PREV_NET_TS is not None:
+            dt = max(0.001, now - _PREV_NET_TS)
+            rx_rate = round(max(0.0, (rx_total - _PREV_NET_BYTES[0]) / 1024.0 / dt), 1)
+            tx_rate = round(max(0.0, (tx_total - _PREV_NET_BYTES[1]) / 1024.0 / dt), 1)
+        _PREV_NET_BYTES = (rx_total, tx_total)
+        _PREV_NET_TS = now
+
+        # Processes
+        processes: List[Dict[str, Any]] = []
+        try:
+            out = subprocess.check_output(
+                ["ps", "-eo", "pid,user,%cpu,%mem,rss,stat,comm,args", "--sort=-%cpu"],
+                text=True,
+                timeout=2,
+            )
+            for line in out.strip().splitlines()[1:11]:
+                parts = line.split(None, 7)
+                if len(parts) >= 7:
+                    processes.append({
+                        "pid": int(parts[0]),
+                        "user": parts[1],
+                        "cpu": float(parts[2]),
+                        "mem": float(parts[3]),
+                        "rss_mb": round(int(parts[4]) / 1024.0, 1),
+                        "state": parts[5],
+                        "command": parts[6],
+                        "cmdline": parts[7] if len(parts) > 7 else parts[6],
+                    })
+        except Exception:
+            pass
+
+        # Host summary
+        distro = "VirtualBox Linux VM"
+        try:
+            with open("/etc/os-release", "r", encoding="utf-8") as fh:
+                for line in fh:
+                    if line.startswith("PRETTY_NAME="):
+                        distro = line.split("=", 1)[1].strip().strip('"')
+                        break
+        except OSError:
+            pass
+        uptime_sec = 0
+        try:
+            with open("/proc/uptime", "r", encoding="utf-8") as fh:
+                uptime_sec = int(float(fh.readline().split()[0]))
+        except OSError:
+            pass
+        try:
+            load_avg = [round(x, 2) for x in os.getloadavg()]
+        except OSError:
+            load_avg = [0.0, 0.0, 0.0]
+        ip_addr = "127.0.0.1"
+        try:
+            out = subprocess.check_output(["hostname", "-I"], text=True, timeout=1).strip()
+            if out:
+                ip_addr = out.split()[0]
+        except Exception:
+            pass
+        gateway = "10.0.2.2"
+        try:
+            out = subprocess.check_output(["ip", "route", "show", "default"], text=True, timeout=1).strip()
+            parts = out.split()
+            if "via" in parts:
+                gateway = parts[parts.index("via") + 1]
+        except Exception:
+            pass
+
+        return {
+            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "host": {
+                "hostname": socket.gethostname(),
+                "distro": distro,
+                "kernel": platform.release(),
+                "cpu_cores": os.cpu_count() or 1,
+                "uptime_seconds": uptime_sec,
+                "load_avg": load_avg,
+                "wsl_ip": ip_addr,
+                "windows_host_gateway": gateway,
+            },
+            "cpu_percent": cpu_pct,
+            "cpu_per_core": per_core,
+            "memory": memory,
+            "disk": root_disk,
+            "disks": disks[:6],
+            "network": {
+                "rx_total_mb": round(rx_total / (1024 * 1024), 2),
+                "tx_total_mb": round(tx_total / (1024 * 1024), 2),
+                "rx_rate_kbps": rx_rate,
+                "tx_rate_kbps": tx_rate,
+                "interfaces": interfaces,
+            },
+            "processes": processes,
+        }
+
+
+def get_vm_logs(lines: int = 80) -> List[str]:
+    result: List[str] = []
+    if os.path.exists(DAEMON_LOG_FILE):
+        try:
+            with open(DAEMON_LOG_FILE, "r", encoding="utf-8", errors="replace") as fh:
+                tail = fh.readlines()[-lines:]
+                if tail:
+                    result.append(f"=== {DAEMON_LOG_FILE} ===")
+                    result.extend(l.rstrip("\r\n") for l in tail)
+        except OSError:
+            pass
+    try:
+        out = subprocess.check_output(
+            ["journalctl", "-n", str(min(100, max(10, lines))), "--no-pager", "-o", "short-iso"],
+            text=True,
+            timeout=2,
+            stderr=subprocess.DEVNULL,
+        )
+        jlines = [l for l in out.splitlines() if l.strip()]
+        if jlines:
+            result.append("=== journalctl (recent) ===")
+            result.extend(jlines[-lines:])
+    except Exception:
+        pass
+    if not result:
+        result.append(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] VM SQLite RPC Daemon running (pid={os.getpid()}, db={DB_FILE})")
+    return result[-max(20, lines):]
+
+
+def signal_vm_process(pid: int) -> Dict[str, Any]:
+    protected = {1, os.getpid(), os.getppid()}
+    if pid <= 1 or pid in protected:
+        return {"ok": False, "error": f"Refused to signal protected PID {pid}"}
+    try:
+        os.kill(pid, signal.SIGTERM)
+        return {"ok": True, "pid": pid, "signal": "SIGTERM"}
+    except PermissionError:
+        return {"ok": False, "error": f"Permission denied signaling PID {pid}"}
+    except ProcessLookupError:
+        return {"ok": False, "error": f"Process {pid} no longer exists"}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+# ---- ALERT EVALUATION & RETENTION ----
+
+def evaluate_alert_rules(cur: sqlite3.Cursor, p: dict, cooldown_override=None) -> List[Dict[str, Any]]:
+    """Evaluate threshold rules and return newly triggered/recovered alert events for webhook delivery."""
+    cur.execute(
+        "SELECT cpu_warn, mem_warn, disk_warn, cpu_crit, mem_crit, disk_crit, cooldown_seconds FROM alert_rules WHERE id = 1"
+    )
     rule = cur.fetchone()
     if not rule:
-        return
+        return []
 
     server_name = p["hostname"]
-    checks = [
-        ("CPU Load", float(p["cpu_percent"]), float(rule[0]), "CPU usage"),
-        ("Memory Usage", float(p["mem_percent"]), float(rule[1]), "Memory usage"),
-        ("Disk Usage", float(p["disk_percent"]), float(rule[2]), "Disk usage"),
-    ]
+    # Respect server mute/maintenance flag if hostname matches a muted monitored server
+    cur.execute("SELECT muted FROM monitored_servers WHERE hostname = ? LIMIT 1", (server_name,))
+    srv_row = cur.fetchone()
+    if srv_row and int(srv_row[0] or 0) == 1:
+        return []
 
-    for metric_name, val, warn_thr, label in checks:
-        crit_thr = min(95.0, warn_thr + 10.0)
+    cooldown_seconds = int(rule[6]) if rule[6] is not None else get_cooldown_seconds(cooldown_override)
+    checks = [
+        ("CPU Load", float(p["cpu_percent"]), float(rule[0]), float(rule[3] or min(95.0, float(rule[0]) + 10.0)), "CPU usage"),
+        ("Memory Usage", float(p["mem_percent"]), float(rule[1]), float(rule[4] or min(95.0, float(rule[1]) + 10.0)), "Memory usage"),
+        ("Disk Usage", float(p["disk_percent"]), float(rule[2]), float(rule[5] or min(95.0, float(rule[2]) + 10.0)), "Disk usage"),
+    ]
+    events: List[Dict[str, Any]] = []
+
+    for metric_name, val, warn_thr, crit_thr, label in checks:
+        crit_eff = max(warn_thr, crit_thr)
         if val >= warn_thr:
-            severity = "CRITICAL" if val >= crit_thr else "WARN"
+            severity = "CRITICAL" if val >= crit_eff else "WARN"
             new_rank = _severity_rank(severity)
 
-            # Check currently open alerts for this server + metric
             cur.execute(
                 """
                 SELECT severity FROM alert_events
@@ -111,7 +440,6 @@ def evaluate_alert_rules(cur: sqlite3.Cursor, p: dict, cooldown_seconds: int) ->
             if open_row and _severity_rank(open_row[0]) >= new_rank:
                 continue
 
-            # Check cooldown window for recent same-or-higher severity alerts
             if cooldown_seconds > 0:
                 cur.execute(
                     """
@@ -125,16 +453,20 @@ def evaluate_alert_rules(cur: sqlite3.Cursor, p: dict, cooldown_seconds: int) ->
                 if any(_severity_rank(r[0]) >= new_rank for r in cur.fetchall()):
                     continue
 
+            thr_used = crit_eff if severity == "CRITICAL" else warn_thr
+            msg = f"{label} {val:.1f}% exceeded {severity.lower()} threshold {thr_used:.1f}%"
             cur.execute(
                 "INSERT INTO alert_events (server_name, severity, metric_name, metric_value, message) VALUES (?, ?, ?, ?, ?)",
-                (
-                    server_name,
-                    severity,
-                    metric_name,
-                    f"{val:.1f}%",
-                    f"{label} {val:.1f}% exceeded threshold {warn_thr:.1f}%",
-                ),
+                (server_name, severity, metric_name, f"{val:.1f}%", msg),
             )
+            events.append({
+                "event": "alert",
+                "server_name": server_name,
+                "severity": severity,
+                "metric_name": metric_name,
+                "metric_value": f"{val:.1f}%",
+                "message": msg,
+            })
         else:
             cur.execute(
                 """
@@ -148,17 +480,28 @@ def evaluate_alert_rules(cur: sqlite3.Cursor, p: dict, cooldown_seconds: int) ->
                 """,
                 (f"{val:.1f}", f"{warn_thr:.1f}", server_name, metric_name),
             )
+            if cur.rowcount > 0:
+                events.append({
+                    "event": "recovered",
+                    "server_name": server_name,
+                    "severity": "RECOVERED",
+                    "metric_name": metric_name,
+                    "metric_value": f"{val:.1f}%",
+                    "message": f"{label} recovered to {val:.1f}% (below {warn_thr:.1f}%)",
+                })
+    return events
 
 
-def prune_old_snapshots(cur: sqlite3.Cursor, days: int) -> None:
+def prune_old_snapshots(cur: sqlite3.Cursor, days: int) -> int:
     cur.execute(
         "DELETE FROM metric_snapshots WHERE recorded_at < datetime('now', ?)",
         (f"-{max(1, int(days))} days",),
     )
+    return cur.rowcount
 
 
 def init_db() -> None:
-    conn = sqlite3.connect(DB_FILE)
+    conn = open_db()
     cur = conn.cursor()
     cur.execute(
         """
@@ -232,29 +575,50 @@ def init_db() -> None:
         """
     )
 
+    # Non-destructive migrations
     cur.execute("PRAGMA table_info(monitored_servers)")
-    existing_srv_cols = {r[1] for r in cur.fetchall()}
-    if "last_status" not in existing_srv_cols:
-        cur.execute("ALTER TABLE monitored_servers ADD COLUMN last_status TEXT DEFAULT NULL")
-    if "last_latency_ms" not in existing_srv_cols:
-        cur.execute("ALTER TABLE monitored_servers ADD COLUMN last_latency_ms REAL DEFAULT NULL")
-    if "last_seen" not in existing_srv_cols:
-        cur.execute("ALTER TABLE monitored_servers ADD COLUMN last_seen DATETIME DEFAULT NULL")
+    srv_cols = {r[1] for r in cur.fetchall()}
+    for col, ddl in [
+        ("last_status", "TEXT DEFAULT NULL"),
+        ("last_latency_ms", "REAL DEFAULT NULL"),
+        ("last_seen", "DATETIME DEFAULT NULL"),
+        ("muted", "INTEGER DEFAULT 0"),
+    ]:
+        if col not in srv_cols:
+            cur.execute(f"ALTER TABLE monitored_servers ADD COLUMN {col} {ddl}")
 
     cur.execute("PRAGMA table_info(service_monitors)")
-    existing_svc_cols = {r[1] for r in cur.fetchall()}
-    if "last_status" not in existing_svc_cols:
-        cur.execute("ALTER TABLE service_monitors ADD COLUMN last_status TEXT DEFAULT NULL")
-    if "last_latency_ms" not in existing_svc_cols:
-        cur.execute("ALTER TABLE service_monitors ADD COLUMN last_latency_ms REAL DEFAULT NULL")
-    if "last_checked" not in existing_svc_cols:
-        cur.execute("ALTER TABLE service_monitors ADD COLUMN last_checked DATETIME DEFAULT NULL")
+    svc_cols = {r[1] for r in cur.fetchall()}
+    for col, ddl in [
+        ("last_status", "TEXT DEFAULT NULL"),
+        ("last_latency_ms", "REAL DEFAULT NULL"),
+        ("last_checked", "DATETIME DEFAULT NULL"),
+        ("muted", "INTEGER DEFAULT 0"),
+        ("checks_total", "INTEGER DEFAULT 0"),
+        ("checks_ok", "INTEGER DEFAULT 0"),
+        ("latency_history", "TEXT DEFAULT '[]'"),
+    ]:
+        if col not in svc_cols:
+            cur.execute(f"ALTER TABLE service_monitors ADD COLUMN {col} {ddl}")
+
+    cur.execute("PRAGMA table_info(alert_rules)")
+    rule_cols = {r[1] for r in cur.fetchall()}
+    for col, ddl in [
+        ("cpu_crit", "REAL DEFAULT 90.0"),
+        ("mem_crit", "REAL DEFAULT 92.0"),
+        ("disk_crit", "REAL DEFAULT 95.0"),
+        ("cooldown_seconds", "INTEGER DEFAULT 300"),
+        ("retention_days", "INTEGER DEFAULT 7"),
+        ("webhook_url", "TEXT DEFAULT ''"),
+    ]:
+        if col not in rule_cols:
+            cur.execute(f"ALTER TABLE alert_rules ADD COLUMN {col} {ddl}")
 
     cur.execute("PRAGMA table_info(alert_events)")
-    existing_alert_cols = {r[1] for r in cur.fetchall()}
-    if "resolved_at" not in existing_alert_cols:
+    alert_cols = {r[1] for r in cur.fetchall()}
+    if "resolved_at" not in alert_cols:
         cur.execute("ALTER TABLE alert_events ADD COLUMN resolved_at DATETIME DEFAULT NULL")
-    if "auto_resolved" not in existing_alert_cols:
+    if "auto_resolved" not in alert_cols:
         cur.execute("ALTER TABLE alert_events ADD COLUMN auto_resolved INTEGER DEFAULT 0")
 
     cur.execute("SELECT COUNT(*) FROM monitored_servers")
@@ -265,8 +629,8 @@ def init_db() -> None:
             VALUES (?, ?, ?, ?, ?, ?)
             """,
             [
-                ("Primary App Node", "ubuntu-wsl-node", "127.0.0.1", "Production", "Ubuntu 22.04 LTS", "Application Server"),
-                ("Primary Database VM", socket.gethostname(), "192.168.56.1", "Production", "Ubuntu Server VM", "SQLite Database Server"),
+                ("Primary App Node", "ubuntu-wsl-node", "127.0.0.1", "Production", "Ubuntu WSL2", "Application Server"),
+                ("Primary Database VM", socket.gethostname(), "192.168.56.1", "Production", "Linux Server VM", "SQLite Database Server"),
             ],
         )
 
@@ -287,7 +651,10 @@ def init_db() -> None:
     cur.execute("SELECT COUNT(*) FROM alert_rules")
     if cur.fetchone()[0] == 0:
         cur.execute(
-            "INSERT INTO alert_rules (id, cpu_warn, mem_warn, disk_warn) VALUES (1, 75.0, 80.0, 85.0)"
+            """
+            INSERT INTO alert_rules (id, cpu_warn, mem_warn, disk_warn, cpu_crit, mem_crit, disk_crit, cooldown_seconds, retention_days, webhook_url)
+            VALUES (1, 75.0, 80.0, 85.0, 90.0, 92.0, 95.0, 300, 7, '')
+            """
         )
 
     cur.execute("CREATE INDEX IF NOT EXISTS idx_metric_snapshots_recorded_at ON metric_snapshots(recorded_at)")
@@ -302,7 +669,7 @@ class VMDbHandler(socketserver.StreamRequestHandler):
         try:
             self.wfile.write(b"8.0.40-Ubuntu-VM-SQL\n")
             self.wfile.flush()
-            self.request.settimeout(2.5)
+            self.request.settimeout(3.5)
             line = self.rfile.readline()
             if not line:
                 return
@@ -314,13 +681,37 @@ class VMDbHandler(socketserver.StreamRequestHandler):
 
             action = req.get("action")
             p = req.get("payload") or {}
-            conn = sqlite3.connect(DB_FILE)
+
+            # Pure host actions that don't need DB lock
+            if action == "host_metrics":
+                resp = {"ok": True, "metrics": collect_vm_snapshot()}
+                self.wfile.write(json.dumps(resp).encode("utf-8") + b"\n")
+                return
+
+            if action == "logs":
+                lines_n = int(p.get("lines", 80))
+                resp = {"ok": True, "lines": get_vm_logs(lines_n)}
+                self.wfile.write(json.dumps(resp).encode("utf-8") + b"\n")
+                return
+
+            if action == "process_signal":
+                resp = signal_vm_process(int(p.get("pid", 0)))
+                self.wfile.write(json.dumps(resp).encode("utf-8") + b"\n")
+                return
+
+            conn = open_db()
             cur = conn.cursor()
 
             if action == "status":
                 cur.execute("SELECT COUNT(*) FROM metric_snapshots")
                 cnt = cur.fetchone()[0]
-                resp = {"ok": True, "count": cnt, "vm_hostname": socket.gethostname()}
+                size_kb = round(os.path.getsize(DB_FILE) / 1024.0, 1) if os.path.exists(DB_FILE) else 0.0
+                resp = {
+                    "ok": True,
+                    "count": cnt,
+                    "db_size_kb": size_kb,
+                    "vm_hostname": socket.gethostname(),
+                }
 
             elif action == "insert":
                 cur.execute(
@@ -347,7 +738,7 @@ class VMDbHandler(socketserver.StreamRequestHandler):
                 )
                 snap_id = cur.lastrowid
 
-                evaluate_alert_rules(cur, p, get_cooldown_seconds(req.get("cooldown_seconds")))
+                alert_events = evaluate_alert_rules(cur, p, req.get("cooldown_seconds"))
 
                 for srv_chk in req.get("server_checks") or []:
                     if srv_chk.get("status") == "ONLINE":
@@ -362,9 +753,37 @@ class VMDbHandler(socketserver.StreamRequestHandler):
                         )
 
                 for svc_chk in req.get("service_checks") or []:
+                    sid = int(svc_chk["id"])
+                    is_ok = 1 if svc_chk.get("status") == "ONLINE" else 0
+                    cur.execute("SELECT latency_history FROM service_monitors WHERE id = ?", (sid,))
+                    row_hist = cur.fetchone()
+                    hist: List[Any] = []
+                    if row_hist and row_hist[0]:
+                        try:
+                            hist = json.loads(row_hist[0])
+                        except Exception:
+                            hist = []
+                    hist.append(svc_chk.get("latency_ms"))
+                    hist = hist[-20:]
                     cur.execute(
-                        "UPDATE service_monitors SET last_status = ?, last_latency_ms = ?, last_checked = COALESCE(?, CURRENT_TIMESTAMP) WHERE id = ?",
-                        (svc_chk.get("status"), svc_chk.get("latency_ms"), svc_chk.get("last_checked"), int(svc_chk["id"])),
+                        """
+                        UPDATE service_monitors
+                        SET last_status = ?,
+                            last_latency_ms = ?,
+                            last_checked = COALESCE(?, CURRENT_TIMESTAMP),
+                            checks_total = COALESCE(checks_total, 0) + 1,
+                            checks_ok = COALESCE(checks_ok, 0) + ?,
+                            latency_history = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            svc_chk.get("status"),
+                            svc_chk.get("latency_ms"),
+                            svc_chk.get("last_checked"),
+                            is_ok,
+                            json.dumps(hist),
+                            sid,
+                        ),
                     )
 
                 for rec in req.get("service_recoveries") or []:
@@ -380,9 +799,72 @@ class VMDbHandler(socketserver.StreamRequestHandler):
                         (rec.get("detail", "port reachable"), rec["metric_name"]),
                     )
 
-                prune_old_snapshots(cur, get_retention_days(req.get("retention_days")))
+                cur.execute("SELECT retention_days FROM alert_rules WHERE id = 1")
+                r_ret = cur.fetchone()
+                ret_days = int(r_ret[0]) if (r_ret and r_ret[0]) else get_retention_days(req.get("retention_days"))
+                prune_old_snapshots(cur, ret_days)
                 conn.commit()
-                resp = {"ok": True, "id": snap_id}
+                resp = {"ok": True, "id": snap_id, "alert_events": alert_events}
+
+            elif action == "save_checks":
+                for srv_chk in req.get("server_checks") or []:
+                    if srv_chk.get("status") == "ONLINE":
+                        cur.execute(
+                            "UPDATE monitored_servers SET last_status = ?, last_latency_ms = ?, last_seen = COALESCE(?, CURRENT_TIMESTAMP) WHERE id = ?",
+                            (srv_chk.get("status"), srv_chk.get("latency_ms"), srv_chk.get("last_seen"), int(srv_chk["id"])),
+                        )
+                    else:
+                        cur.execute(
+                            "UPDATE monitored_servers SET last_status = ?, last_latency_ms = ? WHERE id = ?",
+                            (srv_chk.get("status"), srv_chk.get("latency_ms"), int(srv_chk["id"])),
+                        )
+                for svc_chk in req.get("service_checks") or []:
+                    sid = int(svc_chk["id"])
+                    is_ok = 1 if svc_chk.get("status") == "ONLINE" else 0
+                    cur.execute("SELECT latency_history FROM service_monitors WHERE id = ?", (sid,))
+                    row_hist = cur.fetchone()
+                    hist = []
+                    if row_hist and row_hist[0]:
+                        try:
+                            hist = json.loads(row_hist[0])
+                        except Exception:
+                            hist = []
+                    hist.append(svc_chk.get("latency_ms"))
+                    hist = hist[-20:]
+                    cur.execute(
+                        """
+                        UPDATE service_monitors
+                        SET last_status = ?,
+                            last_latency_ms = ?,
+                            last_checked = COALESCE(?, CURRENT_TIMESTAMP),
+                            checks_total = COALESCE(checks_total, 0) + 1,
+                            checks_ok = COALESCE(checks_ok, 0) + ?,
+                            latency_history = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            svc_chk.get("status"),
+                            svc_chk.get("latency_ms"),
+                            svc_chk.get("last_checked"),
+                            is_ok,
+                            json.dumps(hist),
+                            sid,
+                        ),
+                    )
+                for rec in req.get("service_recoveries") or []:
+                    cur.execute(
+                        """
+                        UPDATE alert_events
+                        SET acknowledged = 1,
+                            auto_resolved = 1,
+                            resolved_at = CURRENT_TIMESTAMP,
+                            message = message || ' — Recovered (' || ? || ')'
+                        WHERE metric_name = ? AND acknowledged = 0 AND resolved_at IS NULL
+                        """,
+                        (rec.get("detail", "port reachable"), rec["metric_name"]),
+                    )
+                conn.commit()
+                resp = {"ok": True}
 
             elif action == "select":
                 limit = max(1, min(5000, int(req.get("limit", 15))))
@@ -426,7 +908,9 @@ class VMDbHandler(socketserver.StreamRequestHandler):
                 resp = {"ok": True, "rows": cur.fetchall()}
 
             elif action == "get_state":
-                cur.execute("SELECT id, name, hostname, ip_address, environment, os_type, role, created_at, last_status, last_latency_ms, last_seen FROM monitored_servers ORDER BY id ASC")
+                cur.execute(
+                    "SELECT id, name, hostname, ip_address, environment, os_type, role, created_at, last_status, last_latency_ms, last_seen, COALESCE(muted, 0) FROM monitored_servers ORDER BY id ASC"
+                )
                 servers = [
                     {
                         "id": r[0],
@@ -440,12 +924,22 @@ class VMDbHandler(socketserver.StreamRequestHandler):
                         "status": r[8] or "UNCHECKED",
                         "latency_ms": r[9],
                         "last_seen": r[10],
+                        "muted": bool(r[11]),
                     }
                     for r in cur.fetchall()
                 ]
-                cur.execute("SELECT id, service_name, host, port, protocol, last_status, last_latency_ms, last_checked FROM service_monitors ORDER BY id ASC")
-                services = [
-                    {
+                cur.execute(
+                    "SELECT id, service_name, host, port, protocol, last_status, last_latency_ms, last_checked, COALESCE(muted, 0), COALESCE(checks_total, 0), COALESCE(checks_ok, 0), COALESCE(latency_history, '[]') FROM service_monitors ORDER BY id ASC"
+                )
+                services = []
+                for r in cur.fetchall():
+                    try:
+                        lhist = json.loads(r[11] or "[]")
+                    except Exception:
+                        lhist = []
+                    total_c = int(r[9] or 0)
+                    ok_c = int(r[10] or 0)
+                    services.append({
                         "id": r[0],
                         "service_name": r[1],
                         "host": r[2],
@@ -454,14 +948,32 @@ class VMDbHandler(socketserver.StreamRequestHandler):
                         "status": r[5] or "UNCHECKED",
                         "latency_ms": r[6],
                         "last_checked": r[7],
-                    }
-                    for r in cur.fetchall()
-                ]
-                cur.execute("SELECT cpu_warn, mem_warn, disk_warn FROM alert_rules WHERE id = 1")
-                r_row = cur.fetchone() or (75.0, 80.0, 85.0)
-                rules = {"cpu_warn": r_row[0], "mem_warn": r_row[1], "disk_warn": r_row[2]}
+                        "muted": bool(r[8]),
+                        "checks_total": total_c,
+                        "checks_ok": ok_c,
+                        "uptime_percent": round((ok_c / total_c) * 100.0, 1) if total_c > 0 else None,
+                        "latency_history": lhist,
+                    })
 
-                cur.execute("SELECT id, server_name, severity, metric_name, metric_value, message, acknowledged, created_at, resolved_at, auto_resolved FROM alert_events ORDER BY id DESC LIMIT 25")
+                cur.execute(
+                    "SELECT cpu_warn, mem_warn, disk_warn, COALESCE(cpu_crit, 90.0), COALESCE(mem_crit, 92.0), COALESCE(disk_crit, 95.0), COALESCE(cooldown_seconds, 300), COALESCE(retention_days, 7), COALESCE(webhook_url, '') FROM alert_rules WHERE id = 1"
+                )
+                r_row = cur.fetchone() or (75.0, 80.0, 85.0, 90.0, 92.0, 95.0, 300, 7, "")
+                rules = {
+                    "cpu_warn": r_row[0],
+                    "mem_warn": r_row[1],
+                    "disk_warn": r_row[2],
+                    "cpu_crit": r_row[3],
+                    "mem_crit": r_row[4],
+                    "disk_crit": r_row[5],
+                    "cooldown_seconds": int(r_row[6]),
+                    "retention_days": int(r_row[7]),
+                    "webhook_url": r_row[8] or "",
+                }
+
+                cur.execute(
+                    "SELECT id, server_name, severity, metric_name, metric_value, message, acknowledged, created_at, resolved_at, auto_resolved FROM alert_events ORDER BY id DESC LIMIT 30"
+                )
                 alerts = [
                     {
                         "id": r[0],
@@ -487,6 +999,22 @@ class VMDbHandler(socketserver.StreamRequestHandler):
                 conn.commit()
                 resp = {"ok": True, "id": cur.lastrowid}
 
+            elif action == "update_server":
+                fields = []
+                vals: List[Any] = []
+                for col in ("name", "hostname", "ip_address", "environment", "os_type", "role"):
+                    if col in p and p[col] is not None:
+                        fields.append(f"{col} = ?")
+                        vals.append(str(p[col]).strip())
+                if "muted" in p and p["muted"] is not None:
+                    fields.append("muted = ?")
+                    vals.append(1 if p["muted"] else 0)
+                if fields:
+                    vals.append(int(p["id"]))
+                    cur.execute(f"UPDATE monitored_servers SET {', '.join(fields)} WHERE id = ?", vals)
+                    conn.commit()
+                resp = {"ok": True}
+
             elif action == "delete_server":
                 cur.execute("DELETE FROM monitored_servers WHERE id = ?", (int(p["id"]),))
                 conn.commit()
@@ -500,6 +1028,25 @@ class VMDbHandler(socketserver.StreamRequestHandler):
                 conn.commit()
                 resp = {"ok": True, "id": cur.lastrowid}
 
+            elif action == "update_service":
+                fields = []
+                vals = []
+                for col in ("service_name", "host", "protocol"):
+                    if col in p and p[col] is not None:
+                        fields.append(f"{col} = ?")
+                        vals.append(str(p[col]).strip())
+                if "port" in p and p["port"] is not None:
+                    fields.append("port = ?")
+                    vals.append(int(p["port"]))
+                if "muted" in p and p["muted"] is not None:
+                    fields.append("muted = ?")
+                    vals.append(1 if p["muted"] else 0)
+                if fields:
+                    vals.append(int(p["id"]))
+                    cur.execute(f"UPDATE service_monitors SET {', '.join(fields)} WHERE id = ?", vals)
+                    conn.commit()
+                resp = {"ok": True}
+
             elif action == "delete_service":
                 cur.execute("DELETE FROM service_monitors WHERE id = ?", (int(p["id"]),))
                 conn.commit()
@@ -507,8 +1054,25 @@ class VMDbHandler(socketserver.StreamRequestHandler):
 
             elif action == "update_rules":
                 cur.execute(
-                    "UPDATE alert_rules SET cpu_warn = ?, mem_warn = ?, disk_warn = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1",
-                    (float(p["cpu_warn"]), float(p["mem_warn"]), float(p["disk_warn"])),
+                    """
+                    UPDATE alert_rules
+                    SET cpu_warn = ?, mem_warn = ?, disk_warn = ?,
+                        cpu_crit = ?, mem_crit = ?, disk_crit = ?,
+                        cooldown_seconds = ?, retention_days = ?, webhook_url = ?,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = 1
+                    """,
+                    (
+                        float(p["cpu_warn"]),
+                        float(p["mem_warn"]),
+                        float(p["disk_warn"]),
+                        float(p.get("cpu_crit", 90.0)),
+                        float(p.get("mem_crit", 92.0)),
+                        float(p.get("disk_crit", 95.0)),
+                        max(0, int(p.get("cooldown_seconds", 300))),
+                        max(1, int(p.get("retention_days", 7))),
+                        str(p.get("webhook_url", "")).strip(),
+                    ),
                 )
                 conn.commit()
                 resp = {"ok": True}
@@ -528,6 +1092,22 @@ class VMDbHandler(socketserver.StreamRequestHandler):
                 )
                 conn.commit()
                 resp = {"ok": True}
+
+            elif action == "ack_all_alerts":
+                cur.execute(
+                    "UPDATE alert_events SET acknowledged = 1, resolved_at = COALESCE(resolved_at, CURRENT_TIMESTAMP) WHERE acknowledged = 0"
+                )
+                conn.commit()
+                resp = {"ok": True, "updated": cur.rowcount}
+
+            elif action == "prune_now":
+                days = get_retention_days(p.get("retention_days"))
+                deleted = prune_old_snapshots(cur, days)
+                conn.commit()
+                cur.execute("SELECT COUNT(*) FROM metric_snapshots")
+                remaining = cur.fetchone()[0]
+                size_kb = round(os.path.getsize(DB_FILE) / 1024.0, 1) if os.path.exists(DB_FILE) else 0.0
+                resp = {"ok": True, "deleted": deleted, "remaining": remaining, "db_size_kb": size_kb}
 
             else:
                 resp = {"ok": False, "error": f"Unknown action: {action}"}
@@ -551,5 +1131,5 @@ if __name__ == "__main__":
     init_db()
     port = int(os.environ.get("DB_PORT", "3306"))
     srv = ThreadedTCPServer(("0.0.0.0", port), VMDbHandler)
-    print(f"VM SQLite RPC Daemon listening on 0.0.0.0:{port} (db={DB_FILE})")
+    print(f"VM SQLite RPC Daemon listening on 0.0.0.0:{port} (db={DB_FILE})", flush=True)
     srv.serve_forever()

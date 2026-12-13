@@ -1,49 +1,52 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Server Health &amp; VM Database Console</title>
+  <title>Server Monitor — System &amp; VM Console</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <div class="app-shell">
-    <!-- PERSISTENT DESKTOP SIDEBAR -->
-    <aside class="sidebar" aria-label="Primary Navigation and System Link">
+    <!-- MINIMAL SIDEBAR RAIL -->
+    <aside class="sidebar" aria-label="Primary navigation and system status">
       <div class="sidebar-brand">
         <div class="brand-mark" aria-hidden="true">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="2" y="3" width="20" height="7" rx="2"></rect>
-            <rect x="2" y="14" width="20" height="7" rx="2"></rect>
-            <line x1="6" y1="6.5" x2="6.01" y2="6.5"></line>
-            <line x1="6" y1="17.5" x2="6.01" y2="17.5"></line>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="6" rx="1.5"></rect>
+            <rect x="3" y="14" width="18" height="6" rx="1.5"></rect>
+            <line x1="7" y1="7" x2="7.01" y2="7"></line>
+            <line x1="7" y1="17" x2="7.01" y2="17"></line>
           </svg>
         </div>
         <div class="brand-text">
           <h1 class="console-title">Server Monitor</h1>
-          <span class="brand-meta">WSL2 · VirtualBox VM</span>
+          <span class="brand-meta">Linux &amp; VM Console</span>
         </div>
       </div>
 
-      <nav class="sidebar-nav" aria-label="Dashboard Sections">
-        <div class="nav-section-label">Console</div>
+      <nav class="sidebar-nav" aria-label="Dashboard sections">
+        <div class="nav-section-label">Workspace</div>
         <div class="tab-list" role="tablist">
           <button type="button" role="tab" aria-selected="true" aria-controls="panel-overview" id="tab-overview" class="tab-btn active" data-target="panel-overview">
             <span class="tab-btn-inner">
-              <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
               </svg>
-              <span>Overview</span>
+              <span>Performance</span>
             </span>
           </button>
 
           <button type="button" role="tab" aria-selected="false" aria-controls="panel-servers" id="tab-servers" class="tab-btn" data-target="panel-servers">
             <span class="tab-btn-inner">
-              <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect>
-                <rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect>
-                <line x1="6" y1="6" x2="6.01" y2="6"></line>
-                <line x1="6" y1="18" x2="6.01" y2="18"></line>
+              <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="3" width="20" height="7" rx="1.5"></rect>
+                <rect x="2" y="14" width="20" height="7" rx="1.5"></rect>
+                <line x1="6" y1="6.5" x2="6.01" y2="6.5"></line>
+                <line x1="6" y1="17.5" x2="6.01" y2="17.5"></line>
               </svg>
               <span>Servers</span>
             </span>
@@ -52,10 +55,10 @@
 
           <button type="button" role="tab" aria-selected="false" aria-controls="panel-services" id="tab-services" class="tab-btn" data-target="panel-services">
             <span class="tab-btn-inner">
-              <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="12" cy="12" r="10"></circle>
-                <line x1="2" y1="12" x2="22" y2="12"></line>
-                <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
+              <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="9"></circle>
+                <line x1="3" y1="12" x2="21" y2="12"></line>
+                <path d="M12 3a14 14 0 0 1 3.6 9 14 14 0 0 1-3.6 9 14 14 0 0 1-3.6-9 14 14 0 0 1 3.6-9z"></path>
               </svg>
               <span>Port Checks</span>
             </span>
@@ -64,7 +67,7 @@
 
           <button type="button" role="tab" aria-selected="false" aria-controls="panel-alerts" id="tab-alerts" class="tab-btn" data-target="panel-alerts">
             <span class="tab-btn-inner">
-              <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
                 <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
               </svg>
@@ -75,49 +78,59 @@
 
           <button type="button" role="tab" aria-selected="false" aria-controls="panel-history" id="tab-history" class="tab-btn" data-target="panel-history">
             <span class="tab-btn-inner">
-              <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
-                <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path>
-                <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path>
+              <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <ellipse cx="12" cy="5" rx="8.5" ry="3"></ellipse>
+                <path d="M20.5 12c0 1.66-3.8 3-8.5 3s-8.5-1.34-8.5-3"></path>
+                <path d="M3.5 5v14c0 1.66 3.8 3 8.5 3s8.5-1.34 8.5-3V5"></path>
               </svg>
               <span>Database History</span>
             </span>
             <span class="nav-count mono-value" id="nav-history-count">0</span>
           </button>
+
+          <button type="button" role="tab" aria-selected="false" aria-controls="panel-logs" id="tab-logs" class="tab-btn" data-target="panel-logs">
+            <span class="tab-btn-inner">
+              <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="4 17 10 11 4 5"></polyline>
+                <line x1="12" y1="19" x2="20" y2="19"></line>
+              </svg>
+              <span>Logs</span>
+            </span>
+          </button>
         </div>
       </nav>
 
-      <!-- COMPACT 3-TIER LIVE TOPOLOGY IN SIDEBAR -->
-      <section class="sidebar-topology" aria-label="Live System Pipeline">
+      <!-- QUIET VERTICAL PIPELINE STATUS -->
+      <section class="sidebar-topology" aria-label="Live system pipeline">
         <div class="nav-section-label">System Link</div>
 
         <div class="topo-node">
           <div class="topo-head">
-            <span class="topo-title">WSL2 Linux Node</span>
-            <span class="status-badge online" id="arch-wsl-badge">ONLINE</span>
+            <span class="topo-title">WSL2 Node</span>
+            <span class="status-badge online" id="arch-wsl-badge">Online</span>
           </div>
-          <p class="topo-detail mono-value" id="arch-wsl-detail">Reading /proc from Ubuntu 22.04</p>
+          <p class="topo-detail mono-value" id="arch-wsl-detail">Reading /proc telemetry</p>
         </div>
 
         <div class="topo-node">
           <div class="topo-head">
-            <span class="topo-title">TCP RPC Bridge</span>
+            <span class="topo-title">RPC Bridge</span>
             <span class="status-badge online mono-value" id="arch-bridge-badge">Port 3306</span>
           </div>
-          <p class="topo-detail" id="arch-bridge-detail">JSON-lines RPC to VirtualBox VM</p>
+          <p class="topo-detail" id="arch-bridge-detail">TCP JSON-lines to VM</p>
         </div>
 
         <div class="topo-node">
           <div class="topo-head">
-            <span class="topo-title">VM SQLite Database</span>
-            <span class="status-badge online" id="arch-vm-badge">CONNECTED</span>
+            <span class="topo-title">VM SQLite DB</span>
+            <span class="status-badge online" id="arch-vm-badge">Connected</span>
           </div>
-          <p class="topo-detail" id="arch-vm-detail">Persisting readings in Ubuntu Server VM</p>
+          <p class="topo-detail" id="arch-vm-detail">Persisting readings in VM</p>
         </div>
       </section>
     </aside>
 
-    <!-- RIGHT WORKSPACE COLUMN -->
+    <!-- PURE WHITE MAIN WORKSPACE -->
     <div class="main-column">
       <header class="topbar" role="banner">
         <div class="status-summary">
@@ -125,167 +138,336 @@
           <p class="console-subtitle" id="plain-health-summary">Checking server health and VM database connection...</p>
         </div>
 
-        <div class="toolbar" role="region" aria-label="Quick Actions">
+        <div class="toolbar" role="region" aria-label="Dashboard controls">
+          <label class="interval-control" for="node-select">
+            <span>Node</span>
+            <select id="node-select" name="node-select">
+              <option value="wsl" selected>WSL2 Host</option>
+              <option value="vm">VirtualBox VM</option>
+            </select>
+          </label>
           <label class="interval-control" for="poll-interval">
-            <span>Poll</span>
+            <span>Refresh</span>
             <select id="poll-interval" name="poll-interval">
-              <option value="2000">2s</option>
-              <option value="5000" selected>5s</option>
+              <option value="2000" selected>2s</option>
+              <option value="5000">5s</option>
               <option value="10000">10s</option>
             </select>
           </label>
           <button type="button" id="toggle-poll-btn" class="btn btn-secondary">Pause</button>
-          <button type="button" id="theme-toggle-btn" class="btn btn-secondary" aria-label="Switch color theme">Light Mode</button>
-          <button type="button" id="record-snapshot-btn" class="btn btn-primary">Record Snapshot</button>
+          <button type="button" id="theme-toggle-btn" class="btn btn-ghost" aria-label="Switch color theme">Dark mode</button>
+          <button type="button" id="record-snapshot-btn" class="btn btn-primary">Record snapshot</button>
         </div>
       </header>
 
       <main class="console-main" id="main-content">
         <section class="alert-banner hidden" id="error-banner" role="alert">
-          <strong>Connection notice:</strong>
-          <span id="error-banner-text">Reconnecting to the WSL monitoring server...</span>
+          <strong>Connection issue:</strong>
+          <span id="error-banner-text">Unable to reach the WSL monitoring server.</span>
         </section>
 
-        <!-- TAB 1: LIVE SERVER OVERVIEW -->
+        <!-- TAB 1: TASK-MANAGER PERFORMANCE WORKBENCH -->
         <div id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" class="tab-panel">
-          <section class="telemetry-grid" aria-label="Live System Telemetry">
-            <!-- CPU CARD -->
-            <article class="metric-panel" aria-labelledby="cpu-heading">
-              <div class="kpi-top">
-                <h2 id="cpu-heading">Processor (CPU)</h2>
-                <span class="status-badge online" id="cpu-state-badge">Normal</span>
-              </div>
-              <div class="kpi-figure-row">
-                <span class="mono-value kpi-figure" id="cpu-percent-val">--%</span>
-                <span class="mono-value muted-small" id="cpu-cores-val">-- Cores</span>
-              </div>
-              <div class="meter-track" role="progressbar" aria-labelledby="cpu-heading" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="cpu-meter-bar">
-                <div class="meter-fill" id="cpu-fill"></div>
-              </div>
-              <dl class="sub-readouts">
-                <div>
-                  <dt>Load avg (1 / 5 / 15m)</dt>
-                  <dd class="mono-value" id="load-avg-val">-- / -- / --</dd>
+          <section class="perf-workbench" aria-label="Live performance graphs">
+            <!-- LEFT SUBSYSTEM SPARKLINE RAIL -->
+            <div class="perf-rail" role="listbox" aria-label="Select subsystem graph">
+              <button type="button" role="option" aria-selected="true" class="spark-card active" data-metric="cpu" id="spark-card-cpu">
+                <div class="spark-canvas-box">
+                  <canvas id="spark-cpu" width="64" height="42" aria-hidden="true"></canvas>
                 </div>
-                <div>
-                  <dt>Uptime</dt>
-                  <dd class="mono-value" id="uptime-val">--</dd>
+                <div class="spark-meta">
+                  <div class="spark-top">
+                    <span class="spark-name">CPU</span>
+                    <span class="mono-value spark-val" id="cpu-percent-val">--%</span>
+                  </div>
+                  <span class="spark-sub mono-value" id="spark-cpu-sub">-- cores · load --</span>
                 </div>
-              </dl>
-            </article>
+              </button>
 
-            <!-- MEMORY CARD -->
-            <article class="metric-panel" aria-labelledby="mem-heading">
-              <div class="kpi-top">
-                <h2 id="mem-heading">Memory (RAM)</h2>
-                <span class="status-badge online" id="mem-state-badge">Healthy</span>
-              </div>
-              <div class="kpi-figure-row">
-                <span class="mono-value kpi-figure" id="mem-percent-val">--%</span>
-                <span class="mono-value muted-small" id="mem-free-val">-- MB Free</span>
-              </div>
-              <div class="meter-track" role="progressbar" aria-labelledby="mem-heading" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="mem-meter-bar">
-                <div class="meter-fill" id="mem-fill"></div>
-              </div>
-              <dl class="sub-readouts">
-                <div>
-                  <dt>Used / Total</dt>
-                  <dd class="mono-value" id="mem-used-val">-- / -- MB</dd>
+              <button type="button" role="option" aria-selected="false" class="spark-card" data-metric="mem" id="spark-card-mem">
+                <div class="spark-canvas-box">
+                  <canvas id="spark-mem" width="64" height="42" aria-hidden="true"></canvas>
                 </div>
-                <div>
-                  <dt>Swap used</dt>
-                  <dd class="mono-value" id="swap-used-val">-- / -- MB</dd>
+                <div class="spark-meta">
+                  <div class="spark-top">
+                    <span class="spark-name">Memory</span>
+                    <span class="mono-value spark-val" id="mem-percent-val">--%</span>
+                  </div>
+                  <span class="spark-sub mono-value" id="spark-mem-sub">-- / -- MB</span>
                 </div>
-              </dl>
-            </article>
+              </button>
 
-            <!-- DISK CARD -->
-            <article class="metric-panel" aria-labelledby="disk-heading">
-              <div class="kpi-top">
-                <h2 id="disk-heading">Disk Storage</h2>
-                <span class="status-badge online" id="disk-state-badge">Healthy</span>
-              </div>
-              <div class="kpi-figure-row">
-                <span class="mono-value kpi-figure" id="disk-percent-val">--%</span>
-                <span class="mono-value muted-small" id="disk-free-val">-- GB Free</span>
-              </div>
-              <div class="meter-track" role="progressbar" aria-labelledby="disk-heading" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="disk-meter-bar">
-                <div class="meter-fill" id="disk-fill"></div>
-              </div>
-              <dl class="sub-readouts">
-                <div>
-                  <dt>Used / Capacity</dt>
-                  <dd class="mono-value" id="disk-used-val">-- / -- GB</dd>
+              <button type="button" role="option" aria-selected="false" class="spark-card" data-metric="disk" id="spark-card-disk">
+                <div class="spark-canvas-box">
+                  <canvas id="spark-disk" width="64" height="42" aria-hidden="true"></canvas>
                 </div>
-                <div>
-                  <dt>Mount</dt>
-                  <dd class="mono-value">/</dd>
+                <div class="spark-meta">
+                  <div class="spark-top">
+                    <span class="spark-name">Disk (/)</span>
+                    <span class="mono-value spark-val" id="disk-percent-val">--%</span>
+                  </div>
+                  <span class="spark-sub mono-value" id="spark-disk-sub">-- / -- GB</span>
                 </div>
-              </dl>
-            </article>
+              </button>
 
-            <!-- NETWORK & VM DB CARD -->
-            <article class="metric-panel" aria-labelledby="net-heading">
-              <div class="kpi-top">
-                <h2 id="net-heading">Network &amp; VM Link</h2>
-                <span class="status-badge online" id="vm-db-pill-badge">Connected</span>
-              </div>
-              <div class="kpi-figure-row">
-                <span class="mono-value kpi-figure" id="net-rate-val">-- KB/s</span>
-                <span class="mono-value muted-small" id="kpi-db-latency">Ping: -- ms</span>
-              </div>
-              <div class="net-divider" aria-hidden="true"></div>
-              <dl class="sub-readouts net-readouts">
-                <div>
-                  <dt>Throughput (RX / TX)</dt>
-                  <dd class="mono-value" id="net-rx-tx-val">-- KB/s down · -- KB/s up</dd>
+              <button type="button" role="option" aria-selected="false" class="spark-card" data-metric="net" id="spark-card-net">
+                <div class="spark-canvas-box">
+                  <canvas id="spark-net" width="64" height="42" aria-hidden="true"></canvas>
                 </div>
-                <div>
-                  <dt>WSL IP → Host Gateway</dt>
-                  <dd class="mono-value" id="net-ips-val">-- → --</dd>
+                <div class="spark-meta">
+                  <div class="spark-top">
+                    <span class="spark-name">Network</span>
+                    <span class="mono-value spark-val" id="net-rate-val">-- KB/s</span>
+                  </div>
+                  <span class="spark-sub mono-value" id="spark-net-sub">RX -- · TX --</span>
                 </div>
-              </dl>
-            </article>
-          </section>
+              </button>
 
-          <section class="overview-split" aria-label="Telemetry History and Active Processes">
-            <article class="workspace-panel chart-panel" aria-labelledby="chart-heading">
-              <div class="panel-header">
-                <div>
-                  <h2 id="chart-heading">CPU &amp; Memory Utilization</h2>
-                  <p class="card-helper">Recorded database snapshots over the selected window</p>
+              <button type="button" role="option" aria-selected="false" class="spark-card" data-metric="db" id="spark-card-db">
+                <div class="spark-canvas-box">
+                  <canvas id="spark-db" width="64" height="42" aria-hidden="true"></canvas>
                 </div>
+                <div class="spark-meta">
+                  <div class="spark-top">
+                    <span class="spark-name">VM SQLite</span>
+                    <span class="mono-value spark-val" id="kpi-db-latency">-- ms</span>
+                  </div>
+                  <span class="spark-sub mono-value" id="spark-db-sub">Checking link...</span>
+                </div>
+              </button>
+            </div>
+
+            <!-- RIGHT MAIN GRAPH STAGE -->
+            <div class="perf-stage">
+              <div class="stage-header">
+                <div class="stage-title-group">
+                  <div class="stage-title-row">
+                    <h2 id="stage-heading">CPU</h2>
+                    <span class="status-badge online" id="stage-status-badge">Normal</span>
+                  </div>
+                  <p class="card-helper" id="stage-subtitle">Live utilization stream</p>
+                </div>
+
                 <div class="toolbar">
+                  <div class="segmented-control" role="group" aria-label="Graph view mode">
+                    <button type="button" id="view-focused-btn" class="seg-btn active" aria-pressed="true">Focused</button>
+                    <button type="button" id="view-cores-btn" class="seg-btn" aria-pressed="false">Logical cores</button>
+                    <button type="button" id="view-grid-btn" class="seg-btn" aria-pressed="false">2×2 Grid</button>
+                  </div>
                   <label class="interval-control" for="chart-range-select">
-                    <span>Range</span>
+                    <span class="sr-only">Graph window</span>
                     <select id="chart-range-select" name="chart-range-select">
-                      <option value="15m" selected>Last 15 min</option>
+                      <option value="live" selected>Live stream</option>
+                      <option value="15m">Last 15 min</option>
                       <option value="1h">Last 1 hour</option>
                       <option value="24h">Last 24 hours</option>
                     </select>
                   </label>
-                  <div class="chart-legend">
-                    <span class="legend-item"><span class="legend-swatch cpu-swatch"></span>CPU %</span>
-                    <span class="legend-item"><span class="legend-swatch mem-swatch"></span>RAM %</span>
+                </div>
+              </div>
+
+              <!-- MODE A: FOCUSED TASK-MANAGER GRAPH -->
+              <div id="stage-focused-view" class="stage-focused-view">
+                <div class="graph-meta-bar">
+                  <span class="graph-axis-label" id="main-graph-metric-label">% Utilization</span>
+                  <div class="graph-meta-right">
+                    <span class="mono-value graph-stat-pill" id="main-graph-minmax">Avg -- · Peak --</span>
+                    <span class="mono-value graph-scale-top" id="main-graph-scale">Scale 100%</span>
+                  </div>
+                </div>
+                <div class="tm-canvas-frame">
+                  <canvas id="perf-main-chart" width="840" height="295" aria-label="Focused live telemetry graph"></canvas>
+                </div>
+                <div class="graph-axis-footer">
+                  <span class="mono-value muted-small" id="main-graph-time-start">--</span>
+                  <span class="mono-value muted-small" id="main-graph-hover-hint">Hover graph to inspect sample</span>
+                  <span class="mono-value muted-small" id="main-graph-time-end">Now</span>
+                </div>
+
+                <dl class="spec-grid" id="stage-spec-grid">
+                  <div>
+                    <dt id="spec-label-1">Utilization</dt>
+                    <dd class="mono-value spec-big" id="spec-val-1">--%</dd>
+                  </div>
+                  <div>
+                    <dt id="spec-label-2">Load avg (1 / 5 / 15m)</dt>
+                    <dd class="mono-value" id="spec-val-2">-- / -- / --</dd>
+                  </div>
+                  <div>
+                    <dt id="spec-label-3">Logical cores</dt>
+                    <dd class="mono-value" id="spec-val-3">--</dd>
+                  </div>
+                  <div>
+                    <dt id="spec-label-4">Uptime</dt>
+                    <dd class="mono-value" id="spec-val-4">--</dd>
+                  </div>
+                </dl>
+              </div>
+
+              <!-- MODE B: PER-CORE LOGICAL PROCESSORS GRID -->
+              <div id="stage-cores-view" class="stage-cores-view hidden" aria-label="Per-core CPU utilization graphs"></div>
+
+              <!-- MODE C: 2x2 ALL LIVE GRAPHS GRID -->
+              <div id="stage-grid-view" class="stage-grid-view hidden">
+                <article class="mini-graph-card">
+                  <div class="mini-graph-head">
+                    <h3>CPU Utilization</h3>
+                    <span class="mono-value mini-graph-val" id="grid-cpu-val">--%</span>
+                  </div>
+                  <div class="tm-canvas-frame compact">
+                    <canvas id="grid-chart-cpu" width="400" height="150" aria-label="CPU utilization live graph"></canvas>
+                  </div>
+                </article>
+
+                <article class="mini-graph-card">
+                  <div class="mini-graph-head">
+                    <h3>Memory Usage</h3>
+                    <span class="mono-value mini-graph-val" id="grid-mem-val">--%</span>
+                  </div>
+                  <div class="tm-canvas-frame compact">
+                    <canvas id="grid-chart-mem" width="400" height="150" aria-label="Memory utilization live graph"></canvas>
+                  </div>
+                </article>
+
+                <article class="mini-graph-card">
+                  <div class="mini-graph-head">
+                    <h3>Network Throughput</h3>
+                    <span class="mono-value mini-graph-val" id="grid-net-val">-- KB/s</span>
+                  </div>
+                  <div class="tm-canvas-frame compact">
+                    <canvas id="grid-chart-net" width="400" height="150" aria-label="Network RX and TX throughput graph"></canvas>
+                  </div>
+                </article>
+
+                <article class="mini-graph-card">
+                  <div class="mini-graph-head">
+                    <h3>VM SQLite RPC Latency</h3>
+                    <span class="mono-value mini-graph-val" id="grid-db-val">-- ms</span>
+                  </div>
+                  <div class="tm-canvas-frame compact">
+                    <canvas id="grid-chart-db" width="400" height="150" aria-label="VM SQLite RPC latency graph"></canvas>
+                  </div>
+                </article>
+              </div>
+            </div>
+          </section>
+
+          <!-- OVERVIEW BOTTOM ROW: ALLOCATION + TOP PROCESSES -->
+          <section class="overview-split" aria-label="Resource allocation and active processes">
+            <article class="workspace-panel allocation-panel" aria-labelledby="alloc-heading">
+              <div class="panel-header">
+                <div>
+                  <h2 id="alloc-heading">Resource Allocation</h2>
+                  <p class="card-helper">Live usage against configured warning &amp; critical thresholds</p>
+                </div>
+                <span class="status-badge online" id="vm-db-pill-badge">Connected</span>
+              </div>
+
+              <div class="bullet-list">
+                <div class="bullet-item">
+                  <div class="bullet-head">
+                    <span class="bullet-title">CPU load</span>
+                    <span class="mono-value bullet-val" id="alloc-cpu-val">--% (warn 75%)</span>
+                  </div>
+                  <div class="bullet-track" role="progressbar" aria-label="CPU usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="cpu-meter-bar">
+                    <div class="bullet-fill cpu" id="cpu-fill"></div>
+                    <div class="bullet-marker warn" id="alloc-cpu-thr" style="left: 75%;" title="Warning threshold"></div>
+                    <div class="bullet-marker crit" id="alloc-cpu-crit" style="left: 90%;" title="Critical threshold"></div>
+                  </div>
+                </div>
+
+                <div class="bullet-item">
+                  <div class="bullet-head">
+                    <span class="bullet-title">Memory (RAM)</span>
+                    <span class="mono-value bullet-val" id="alloc-mem-val">-- / -- MB</span>
+                  </div>
+                  <div class="bullet-track" role="progressbar" aria-label="Memory usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="mem-meter-bar">
+                    <div class="bullet-fill mem" id="mem-fill"></div>
+                    <div class="bullet-marker warn" id="alloc-mem-thr" style="left: 80%;" title="Warning threshold"></div>
+                    <div class="bullet-marker crit" id="alloc-mem-crit" style="left: 92%;" title="Critical threshold"></div>
+                  </div>
+                  <div class="bullet-sub">
+                    <span class="mono-value muted-small" id="mem-free-val">-- MB free</span>
+                    <span class="mono-value muted-small" id="swap-used-val">Swap -- / -- MB</span>
+                  </div>
+                </div>
+
+                <div class="bullet-item">
+                  <div class="bullet-head">
+                    <span class="bullet-title">Disk storage (/)</span>
+                    <span class="mono-value bullet-val" id="alloc-disk-val">-- / -- GB</span>
+                  </div>
+                  <div class="bullet-track" role="progressbar" aria-label="Disk usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="disk-meter-bar">
+                    <div class="bullet-fill disk" id="disk-fill"></div>
+                    <div class="bullet-marker warn" id="alloc-disk-thr" style="left: 85%;" title="Warning threshold"></div>
+                    <div class="bullet-marker crit" id="alloc-disk-crit" style="left: 95%;" title="Critical threshold"></div>
+                  </div>
+                  <div class="bullet-sub">
+                    <span class="mono-value muted-small" id="disk-free-val">-- GB free</span>
+                    <span class="mono-value muted-small" id="disk-mounts-count">1 mount</span>
+                  </div>
+                </div>
+
+                <div class="bullet-item">
+                  <div class="bullet-head">
+                    <span class="bullet-title">Network cumulative (RX / TX)</span>
+                    <span class="mono-value bullet-val" id="alloc-net-val">-- MB / -- MB</span>
+                  </div>
+                  <div class="bullet-track split-track">
+                    <div class="bullet-fill net-rx" id="net-rx-share"></div>
+                    <div class="bullet-fill net-tx" id="net-tx-share"></div>
+                  </div>
+                  <div class="bullet-sub">
+                    <span class="mono-value muted-small" id="net-rx-tx-val">-- / -- KB/s</span>
+                    <span class="mono-value muted-small" id="net-ips-val">-- to --</span>
                   </div>
                 </div>
               </div>
-              <div class="canvas-wrap">
-                <canvas id="telemetry-chart" width="760" height="270" aria-label="CPU and Memory utilization trend line chart"></canvas>
+
+              <!-- COMPACT MOUNTS & INTERFACES BREAKDOWN -->
+              <div class="sub-breakdown">
+                <div class="breakdown-col">
+                  <div class="breakdown-label">Disk mounts</div>
+                  <ul class="mini-kv-list" id="mounts-list">
+                    <li class="muted-small">Loading mounts...</li>
+                  </ul>
+                </div>
+                <div class="breakdown-col">
+                  <div class="breakdown-label">Network interfaces</div>
+                  <ul class="mini-kv-list" id="interfaces-list">
+                    <li class="muted-small">Loading interfaces...</li>
+                  </ul>
+                </div>
               </div>
             </article>
 
             <article class="workspace-panel" aria-labelledby="proc-heading">
               <div class="panel-header">
                 <div>
-                  <h2 id="proc-heading">Top Linux Processes</h2>
-                  <p class="card-helper">Sorted by CPU utilization</p>
+                  <h2 id="proc-heading">Top Processes</h2>
+                  <p class="card-helper">Click any process to inspect details or send SIGTERM</p>
                 </div>
                 <div class="filter-inline">
                   <label for="proc-filter-input" class="sr-only">Filter processes</label>
-                  <input type="search" id="proc-filter-input" placeholder="Filter process or user">
+                  <input type="search" id="proc-filter-input" placeholder="Filter name, user, PID">
                 </div>
               </div>
+
+              <div id="proc-inspector" class="proc-inspector hidden" role="region" aria-label="Selected process details">
+                <div class="proc-inspector-top">
+                  <div>
+                    <strong id="pi-title">process</strong>
+                    <span class="mono-value muted-small" id="pi-meta">PID #0 · user · S · 0 MB RSS</span>
+                  </div>
+                  <div class="toolbar">
+                    <button type="button" id="pi-sigterm-btn" class="btn btn-danger btn-sm">Stop (SIGTERM)</button>
+                    <button type="button" id="pi-close-btn" class="btn btn-ghost btn-sm">Close</button>
+                  </div>
+                </div>
+                <code class="proc-cmdline mono-value" id="pi-cmdline"></code>
+                <p class="proc-action-note hidden" id="pi-note"></p>
+              </div>
+
               <div class="table-scroll">
                 <table class="data-table">
                   <thead>
@@ -308,16 +490,19 @@
           </section>
         </div>
 
-        <!-- TAB 2: MONITORED SERVERS FLEET -->
+        <!-- TAB 2: SERVERS -->
         <div id="panel-servers" role="tabpanel" aria-labelledby="tab-servers" class="tab-panel hidden">
           <div class="split-workspace">
             <article class="workspace-panel" aria-labelledby="fleet-list-heading">
               <div class="panel-header">
                 <div>
                   <h2 id="fleet-list-heading">Monitored Servers</h2>
-                  <p class="card-helper">Real reachability and last-seen timestamps updated on each collection cycle</p>
+                  <p class="card-helper">Live reachability, VM metrics, and maintenance controls</p>
                 </div>
-                <span class="mono-value badge-tag" id="fleet-summary-badge">2 Servers</span>
+                <div class="toolbar">
+                  <span class="mono-value badge-tag" id="fleet-summary-badge">2 servers</span>
+                  <button type="button" id="probe-servers-btn" class="btn btn-secondary btn-sm">Probe now</button>
+                </div>
               </div>
               <div class="table-scroll">
                 <table class="data-table">
@@ -330,8 +515,8 @@
                       <th scope="col" class="num-col">CPU</th>
                       <th scope="col" class="num-col">RAM</th>
                       <th scope="col" class="num-col">Latency</th>
-                      <th scope="col">Last Seen</th>
-                      <th scope="col">Action</th>
+                      <th scope="col">Last seen</th>
+                      <th scope="col">Actions</th>
                     </tr>
                   </thead>
                   <tbody id="servers-tbody">
@@ -347,10 +532,12 @@
               <div class="panel-header">
                 <div>
                   <h2 id="add-server-heading">Register Server</h2>
-                  <p class="card-helper">Adds a host to the VM database for periodic TCP health checks</p>
+                  <p class="card-helper" id="server-form-helper">Add a host to the VM database for periodic TCP probes</p>
                 </div>
+                <button type="button" id="cancel-server-edit-btn" class="btn btn-ghost btn-sm hidden">Cancel edit</button>
               </div>
               <form id="add-server-form" class="db-form">
+                <input type="hidden" id="srv-edit-id" value="">
                 <div class="form-row">
                   <div class="field-group">
                     <label for="srv-name">Server name</label>
@@ -386,24 +573,34 @@
                   </div>
                 </div>
                 <div class="form-actions">
-                  <button type="submit" class="btn btn-primary">Save Server</button>
+                  <button type="submit" id="save-server-btn" class="btn btn-primary">Save server</button>
                 </div>
               </form>
             </article>
           </div>
         </div>
 
-        <!-- TAB 3: SERVICE & PORT CHECKS -->
+        <!-- TAB 3: PORT CHECKS -->
         <div id="panel-services" role="tabpanel" aria-labelledby="tab-services" class="tab-panel hidden">
           <div class="split-workspace">
             <article class="workspace-panel" aria-labelledby="services-list-heading">
               <div class="panel-header">
                 <div>
                   <h2 id="services-list-heading">Service &amp; Port Checks</h2>
-                  <p class="card-helper">Probed on each collection cycle with automatic state-change alerts when a port drops</p>
+                  <p class="card-helper">Live TCP response latency, uptime %, and state-change alerts</p>
                 </div>
-                <span class="mono-value badge-tag">TCP Probes</span>
+                <div class="toolbar">
+                  <span class="mono-value badge-tag">TCP probes</span>
+                  <button type="button" id="probe-services-btn" class="btn btn-secondary btn-sm">Probe now</button>
+                </div>
               </div>
+
+              <div class="subchart-block">
+                <div class="tm-canvas-frame compact">
+                  <canvas id="services-latency-chart" width="680" height="140" aria-label="TCP probe response latency bar graph"></canvas>
+                </div>
+              </div>
+
               <div class="table-scroll">
                 <table class="data-table">
                   <thead>
@@ -412,13 +609,14 @@
                       <th scope="col">Service</th>
                       <th scope="col">Endpoint</th>
                       <th scope="col">Protocol</th>
+                      <th scope="col" class="num-col">Uptime</th>
                       <th scope="col" class="num-col">Latency</th>
-                      <th scope="col">Action</th>
+                      <th scope="col">Actions</th>
                     </tr>
                   </thead>
                   <tbody id="services-tbody">
                     <tr>
-                      <td colspan="6" class="state-cell">Checking service ports...</td>
+                      <td colspan="7" class="state-cell">Checking service ports...</td>
                     </tr>
                   </tbody>
                 </table>
@@ -429,10 +627,12 @@
               <div class="panel-header">
                 <div>
                   <h2 id="add-service-heading">Add Port Check</h2>
-                  <p class="card-helper">Monitor any TCP endpoint (HTTP 80, VM SQLite DB 3306, SSH 22)</p>
+                  <p class="card-helper" id="service-form-helper">Monitor any TCP endpoint by host and port</p>
                 </div>
+                <button type="button" id="cancel-service-edit-btn" class="btn btn-ghost btn-sm hidden">Cancel edit</button>
               </div>
               <form id="add-service-form" class="db-form">
+                <input type="hidden" id="svc-edit-id" value="">
                 <div class="form-row">
                   <div class="field-group">
                     <label for="svc-name">Service name</label>
@@ -459,23 +659,27 @@
                   </div>
                 </div>
                 <div class="form-actions">
-                  <button type="submit" class="btn btn-primary">Add Port Check</button>
+                  <button type="submit" id="save-service-btn" class="btn btn-primary">Add port check</button>
                 </div>
               </form>
             </article>
           </div>
         </div>
 
-        <!-- TAB 4: ALERTS & THRESHOLD RULES -->
+        <!-- TAB 4: ALERTS & RULES -->
         <div id="panel-alerts" role="tabpanel" aria-labelledby="tab-alerts" class="tab-panel hidden">
           <div class="split-workspace">
             <article class="workspace-panel" aria-labelledby="alerts-feed-heading">
               <div class="panel-header">
                 <div>
                   <h2 id="alerts-feed-heading">Alert Feed</h2>
-                  <p class="card-helper">Evaluated with cooldown suppression and automatic recovery</p>
+                  <p class="card-helper">Evaluated with cooldown suppression, webhooks, and auto-recovery</p>
                 </div>
-                <button type="button" id="trigger-test-alert-btn" class="btn btn-secondary">Trigger Test Alert</button>
+                <div class="toolbar">
+                  <button type="button" id="browser-notify-btn" class="btn btn-secondary btn-sm">Desktop alerts: Off</button>
+                  <button type="button" id="ack-all-alerts-btn" class="btn btn-secondary btn-sm">Resolve all</button>
+                  <button type="button" id="trigger-test-alert-btn" class="btn btn-secondary btn-sm">Create sample alert</button>
+                </div>
               </div>
               <div class="table-scroll">
                 <table class="data-table">
@@ -501,43 +705,80 @@
             <article class="workspace-panel" aria-labelledby="rules-heading">
               <div class="panel-header">
                 <div>
-                  <h2 id="rules-heading">Alert Thresholds</h2>
-                  <p class="card-helper">Stored in the VM SQLite database</p>
+                  <h2 id="rules-heading">Alert Rules &amp; Webhooks</h2>
+                  <p class="card-helper">Saved to VM SQLite and plotted on live graphs</p>
                 </div>
                 <span class="mono-value badge-tag" id="rules-saved-badge">Saved</span>
               </div>
               <form id="alert-rules-form" class="db-form">
                 <div class="form-row">
                   <div class="field-group">
-                    <label for="rule-cpu">CPU warning (%)</label>
+                    <label for="rule-cpu">CPU warn (%)</label>
                     <input type="number" id="rule-cpu" min="1" max="100" step="0.5" value="75" required>
                   </div>
                   <div class="field-group">
-                    <label for="rule-mem">RAM warning (%)</label>
+                    <label for="rule-cpu-crit">CPU critical (%)</label>
+                    <input type="number" id="rule-cpu-crit" min="1" max="100" step="0.5" value="90" required>
+                  </div>
+                </div>
+                <div class="form-row">
+                  <div class="field-group">
+                    <label for="rule-mem">RAM warn (%)</label>
                     <input type="number" id="rule-mem" min="1" max="100" step="0.5" value="80" required>
                   </div>
                   <div class="field-group">
-                    <label for="rule-disk">Disk warning (%)</label>
-                    <input type="number" id="rule-disk" min="1" max="100" step="0.5" value="85" required>
+                    <label for="rule-mem-crit">RAM critical (%)</label>
+                    <input type="number" id="rule-mem-crit" min="1" max="100" step="0.5" value="92" required>
                   </div>
                 </div>
-                <div class="form-actions">
-                  <button type="submit" class="btn btn-primary">Save Rules</button>
+                <div class="form-row">
+                  <div class="field-group">
+                    <label for="rule-disk">Disk warn (%)</label>
+                    <input type="number" id="rule-disk" min="1" max="100" step="0.5" value="85" required>
+                  </div>
+                  <div class="field-group">
+                    <label for="rule-disk-crit">Disk critical (%)</label>
+                    <input type="number" id="rule-disk-crit" min="1" max="100" step="0.5" value="95" required>
+                  </div>
+                </div>
+                <div class="form-row">
+                  <div class="field-group">
+                    <label for="rule-cooldown">Cooldown (sec)</label>
+                    <input type="number" id="rule-cooldown" min="0" max="86400" step="10" value="300" required>
+                  </div>
+                  <div class="field-group">
+                    <label for="rule-retention">Retention (days)</label>
+                    <input type="number" id="rule-retention" min="1" max="365" step="1" value="7" required>
+                  </div>
+                </div>
+                <div class="field-group">
+                  <label for="rule-webhook">Webhook URL (Discord, Slack, or JSON endpoint)</label>
+                  <input type="url" id="rule-webhook" placeholder="https://discord.com/api/webhooks/...">
+                </div>
+                <p class="muted-small hidden" id="webhook-status-note"></p>
+                <div class="form-actions form-actions-between">
+                  <button type="button" id="test-webhook-btn" class="btn btn-secondary">Test webhook</button>
+                  <button type="submit" class="btn btn-primary">Save rules</button>
                 </div>
               </form>
             </article>
           </div>
         </div>
 
-        <!-- TAB 5: DATABASE TELEMETRY HISTORY & CONNECTION -->
+        <!-- TAB 5: DATABASE HISTORY -->
         <div id="panel-history" role="tabpanel" aria-labelledby="tab-history" class="tab-panel hidden">
           <section class="workspace-panel" aria-labelledby="history-heading">
             <div class="panel-header">
               <div>
                 <h2 id="history-heading">Telemetry Snapshot History</h2>
-                <p class="card-helper">Auto-collected snapshots persisted in VirtualBox VM SQLite database</p>
+                <p class="card-helper" id="history-hover-readout">Stored CPU, RAM, and Disk readings from VirtualBox VM SQLite</p>
               </div>
               <div class="toolbar">
+                <div class="chart-legend" aria-label="History series legend">
+                  <span class="legend-item"><span class="legend-swatch cpu-swatch"></span>CPU %</span>
+                  <span class="legend-item"><span class="legend-swatch mem-swatch"></span>RAM %</span>
+                  <span class="legend-item"><span class="legend-swatch disk-swatch"></span>Disk %</span>
+                </div>
                 <label class="interval-control" for="history-range-select">
                   <span>Range</span>
                   <select id="history-range-select" name="history-range-select">
@@ -547,9 +788,19 @@
                   </select>
                 </label>
                 <span class="mono-value badge-tag" id="history-count-label">0 records</span>
-                <button type="button" id="export-csv-btn" class="btn btn-secondary">Export CSV</button>
+                <span class="mono-value badge-tag" id="db-size-badge">0 KB</span>
+                <button type="button" id="prune-db-btn" class="btn btn-secondary btn-sm">Prune old</button>
+                <button type="button" id="export-csv-btn" class="btn btn-secondary btn-sm">Export CSV</button>
+                <button type="button" id="export-json-btn" class="btn btn-secondary btn-sm">Export JSON</button>
               </div>
             </div>
+
+            <div class="subchart-block">
+              <div class="tm-canvas-frame">
+                <canvas id="history-trend-chart" width="1020" height="220" aria-label="Historical CPU, RAM, and Disk utilization graph"></canvas>
+              </div>
+            </div>
+
             <div class="table-scroll">
               <table class="data-table">
                 <thead>
@@ -607,7 +858,7 @@
               <form id="db-config-form" class="db-form">
                 <div class="form-row">
                   <div class="field-group">
-                    <label for="db-host-input">VM Host IP</label>
+                    <label for="db-host-input">VM host IP</label>
                     <input type="text" id="db-host-input" name="host" value="192.168.56.1" required>
                   </div>
                   <div class="field-group small">
@@ -628,16 +879,40 @@
                   </div>
                 </div>
                 <div class="form-actions">
-                  <button type="submit" class="btn btn-secondary">Test &amp; Save Connection</button>
+                  <button type="submit" class="btn btn-secondary">Test &amp; save connection</button>
                 </div>
               </form>
             </div>
           </details>
         </div>
+
+        <!-- TAB 6: LIVE SYSTEM & DAEMON LOGS -->
+        <div id="panel-logs" role="tabpanel" aria-labelledby="tab-logs" class="tab-panel hidden">
+          <section class="workspace-panel" aria-labelledby="logs-heading">
+            <div class="panel-header">
+              <div>
+                <h2 id="logs-heading">System &amp; Daemon Logs</h2>
+                <p class="card-helper">Live tail of WSL2 dashboard activity, system journal, and VirtualBox VM daemon logs</p>
+              </div>
+              <div class="toolbar">
+                <div class="segmented-control" role="group" aria-label="Log source">
+                  <button type="button" id="log-src-wsl" class="seg-btn active" aria-pressed="true">WSL2 Backend</button>
+                  <button type="button" id="log-src-vm" class="seg-btn" aria-pressed="false">VM SQLite Daemon</button>
+                </div>
+                <div class="filter-inline">
+                  <label for="log-filter-input" class="sr-only">Filter logs</label>
+                  <input type="search" id="log-filter-input" placeholder="Filter log lines">
+                </div>
+                <button type="button" id="refresh-logs-btn" class="btn btn-secondary btn-sm">Refresh</button>
+              </div>
+            </div>
+            <pre class="log-console mono-value" id="log-console-output">Select Refresh to load logs...</pre>
+          </section>
+        </div>
       </main>
 
       <footer class="console-footer">
-        <span id="host-identity">WSL2 Ubuntu 22.04 → VirtualBox Ubuntu Server VM SQLite DB (os_monitor)</span>
+        <span id="host-identity">WSL2 Linux Node connected to VirtualBox VM SQLite (os_monitor)</span>
         <span class="mono-value" id="last-updated-val">Updated: --</span>
       </footer>
     </div>

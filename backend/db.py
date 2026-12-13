@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Database connector for the VirtualBox VM database supporting fleet servers, service checks, alerts, and snapshots."""
+"""Database connector for the VirtualBox VM database supporting fleet servers, service checks, alerts, webhooks, logs, and snapshots."""
 
 import json
 import os
 import socket
 import threading
 import time
+import urllib.error
+import urllib.request
 from typing import Any, Dict, List, Optional
 
 
@@ -60,28 +62,51 @@ class VMDatabaseBridge:
             self.alert_cooldown_seconds = max(0, int(os.environ.get("ALERT_COOLDOWN_SECONDS", "300")))
         except ValueError:
             self.alert_cooldown_seconds = 300
+
         self._lock = threading.Lock()
         self._next_buffer_id = 1
         self._next_alert_id = 1
         self._next_server_id = 3
         self._next_service_id = 4
         self._memory_buffer: List[Dict[str, Any]] = []
+        self._app_logs: List[str] = []
         self._server_checks: Dict[int, Dict[str, Any]] = {}
         self._service_checks: Dict[int, Dict[str, Any]] = {}
         self._pending_server_checks: List[Dict[str, Any]] = []
         self._pending_service_checks: List[Dict[str, Any]] = []
         self._pending_service_recoveries: List[Dict[str, Any]] = []
         self._fallback_servers: List[Dict[str, Any]] = [
-            {"id": 1, "name": "Primary App Node", "hostname": "ubuntu-wsl-node", "ip_address": "127.0.0.1", "environment": "Production", "os_type": "Ubuntu 22.04 LTS", "role": "Application Server"},
-            {"id": 2, "name": "Primary Database VM", "hostname": "ubuntu-vm-db", "ip_address": "192.168.56.1", "environment": "Production", "os_type": "Ubuntu Server VM", "role": "SQLite Database Server"},
+            {"id": 1, "name": "Primary App Node", "hostname": "ubuntu-wsl-node", "ip_address": "127.0.0.1", "environment": "Production", "os_type": "Ubuntu WSL2", "role": "Application Server", "muted": False},
+            {"id": 2, "name": "Primary Database VM", "hostname": "ubuntu-vm-db", "ip_address": "192.168.56.1", "environment": "Production", "os_type": "Linux Server VM", "role": "SQLite Database Server", "muted": False},
         ]
         self._fallback_services: List[Dict[str, Any]] = [
-            {"id": 1, "service_name": "Dashboard HTTP Server", "host": "127.0.0.1", "port": 8080, "protocol": "HTTP"},
-            {"id": 2, "service_name": "VM Database Server", "host": "192.168.56.1", "port": 3306, "protocol": "SQLite/TCP"},
-            {"id": 3, "service_name": "VM SSH Gateway", "host": "192.168.56.1", "port": 2222, "protocol": "SSH/TCP"},
+            {"id": 1, "service_name": "Dashboard HTTP Server", "host": "127.0.0.1", "port": 8080, "protocol": "HTTP", "muted": False, "checks_total": 0, "checks_ok": 0, "latency_history": []},
+            {"id": 2, "service_name": "VM Database Server", "host": "192.168.56.1", "port": 3306, "protocol": "SQLite/TCP", "muted": False, "checks_total": 0, "checks_ok": 0, "latency_history": []},
+            {"id": 3, "service_name": "VM SSH Gateway", "host": "192.168.56.1", "port": 2222, "protocol": "SSH/TCP", "muted": False, "checks_total": 0, "checks_ok": 0, "latency_history": []},
         ]
-        self._fallback_rules: Dict[str, float] = {"cpu_warn": 75.0, "mem_warn": 80.0, "disk_warn": 85.0}
+        self._fallback_rules: Dict[str, Any] = {
+            "cpu_warn": 75.0,
+            "mem_warn": 80.0,
+            "disk_warn": 85.0,
+            "cpu_crit": 90.0,
+            "mem_crit": 92.0,
+            "disk_crit": 95.0,
+            "cooldown_seconds": self.alert_cooldown_seconds,
+            "retention_days": self.retention_days,
+            "webhook_url": "",
+        }
         self._fallback_alerts: List[Dict[str, Any]] = []
+
+    def add_log(self, message: str) -> None:
+        line = f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {message}"
+        with self._lock:
+            self._app_logs.append(line)
+            if len(self._app_logs) > 250:
+                self._app_logs = self._app_logs[-250:]
+
+    def get_app_logs(self, lines: int = 80) -> List[str]:
+        with self._lock:
+            return ["=== WSL2 Dashboard Activity Log ==="] + self._app_logs[-lines:]
 
     def update_config(
         self,
@@ -101,13 +126,14 @@ class VMDatabaseBridge:
             self.password = password
         if database:
             self.database = database.strip()
+        self.add_log(f"Updated VM DB config -> {self.host}:{self.port}/{self.database} (user={self.user})")
 
     def _vm_rpc(
         self,
         action: str,
         payload: Optional[Dict[str, Any]] = None,
         limit: int = 15,
-        timeout: float = 1.5,
+        timeout: float = 1.8,
         extra: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         t0 = time.perf_counter()
@@ -117,7 +143,7 @@ class VMDatabaseBridge:
             sock.connect((self.host, self.port))
             banner = sock.recv(64).decode("latin1", errors="ignore").strip()
             if "Ubuntu-VM-SQL" in banner:
-                req = {
+                req: Dict[str, Any] = {
                     "action": action,
                     "user": self.user,
                     "password": self.password,
@@ -130,7 +156,7 @@ class VMDatabaseBridge:
                 sock.sendall(json.dumps(req).encode("utf-8") + b"\n")
                 resp_raw = b""
                 while not resp_raw.endswith(b"\n"):
-                    chunk = sock.recv(4096)
+                    chunk = sock.recv(8192)
                     if not chunk:
                         break
                     resp_raw += chunk
@@ -159,8 +185,9 @@ class VMDatabaseBridge:
                 "mysql_authenticated": True,
                 "driver_installed": True,
                 "latency_ms": rpc.get("latency_ms", 1.0),
-                "mode": f"VM SQLite DB Connected ({rpc.get('vm_hostname', 'ubuntu-vm')})",
+                "mode": f"VM SQLite DB Connected ({rpc.get('vm_hostname', 'vm')})",
                 "stored_snapshots": int(rpc.get("count", 0)),
+                "db_size_kb": float(rpc.get("db_size_kb", 0.0)),
                 "error": None,
             }
         with self._lock:
@@ -177,14 +204,88 @@ class VMDatabaseBridge:
             "latency_ms": rpc.get("latency_ms", 0.0),
             "mode": "Local Fallback Buffer",
             "stored_snapshots": buffered_count,
+            "db_size_kb": 0.0,
             "error": rpc.get("error"),
         }
 
-    def run_health_checks(self, live_snapshot: Dict[str, Any]) -> None:
+    def get_vm_metrics(self) -> Optional[Dict[str, Any]]:
+        rpc = self._vm_rpc("host_metrics", timeout=2.5)
+        if rpc.get("ok") and isinstance(rpc.get("metrics"), dict):
+            return rpc["metrics"]
+        return None
+
+    def get_vm_logs(self, lines: int = 80) -> List[str]:
+        rpc = self._vm_rpc("logs", payload={"lines": lines}, timeout=2.5)
+        if rpc.get("ok") and isinstance(rpc.get("lines"), list):
+            return rpc["lines"]
+        return [f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] Unable to fetch VM logs: {rpc.get('error', 'VM unreachable')}"]
+
+    def signal_vm_process(self, pid: int) -> Dict[str, Any]:
+        rpc = self._vm_rpc("process_signal", payload={"pid": pid}, timeout=2.0)
+        self.add_log(f"Process SIGTERM (vm pid={pid}): {'OK' if rpc.get('ok') else rpc.get('error', 'failed')}")
+        return rpc
+
+    def _dispatch_webhook(self, url: str, event: Dict[str, Any]) -> Dict[str, Any]:
+        target = (url or "").strip()
+        if not target or not target.startswith(("http://", "https://")):
+            return {"ok": False, "error": "Webhook URL must start with http:// or https://"}
+        summary = f"[{event.get('severity', 'INFO')}] {event.get('server_name', 'Server')} — {event.get('metric_name', 'Alert')}: {event.get('message', '')}"
+        body = json.dumps({
+            "content": summary,
+            "text": summary,
+            "source": "server-monitoring-dashboard",
+            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "event": event,
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            target,
+            data=body,
+            headers={"Content-Type": "application/json", "User-Agent": "ServerMonitor/1.0"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=4.0) as resp:
+                code = resp.getcode()
+                self.add_log(f"Webhook delivered (HTTP {code}) for {event.get('metric_name')}")
+                return {"ok": True, "status": code}
+        except urllib.error.HTTPError as exc:
+            self.add_log(f"Webhook HTTP error {exc.code}: {exc.reason}")
+            return {"ok": False, "error": f"HTTP {exc.code}: {exc.reason}"}
+        except Exception as exc:
+            self.add_log(f"Webhook error: {exc}")
+            return {"ok": False, "error": str(exc)}
+
+    def _fire_webhooks_async(self, events: List[Dict[str, Any]]) -> None:
+        if not events:
+            return
+        url = str(self._fallback_rules.get("webhook_url") or "").strip()
+        if not url:
+            return
+        for ev in events:
+            t = threading.Thread(target=self._dispatch_webhook, args=(url, ev), daemon=True)
+            t.start()
+
+    def test_webhook(self, webhook_url: Optional[str] = None) -> Dict[str, Any]:
+        url = (webhook_url if webhook_url is not None else self._fallback_rules.get("webhook_url", "")).strip()
+        return self._dispatch_webhook(
+            url,
+            {
+                "event": "test",
+                "server_name": "Server Monitor",
+                "severity": "INFO",
+                "metric_name": "Webhook Connectivity Test",
+                "metric_value": "OK",
+                "message": "Test notification from WSL2 + VirtualBox VM Server Monitoring Console.",
+            },
+        )
+
+    def run_health_checks(self, live_snapshot: Dict[str, Any]) -> Dict[str, Any]:
         rpc = self._vm_rpc("get_state")
         if rpc.get("ok"):
             servers = rpc.get("servers", [])
             services = rpc.get("services", [])
+            if isinstance(rpc.get("rules"), dict):
+                self._fallback_rules.update(rpc["rules"])
         else:
             with self._lock:
                 servers = list(self._fallback_servers)
@@ -200,6 +301,7 @@ class VMDatabaseBridge:
             sid = int(svc["id"])
             host = svc["host"]
             port = int(svc["port"])
+            muted = bool(svc.get("muted", False))
             ports_by_ip.setdefault(host, [])
             if port not in ports_by_ip[host]:
                 ports_by_ip[host].append(port)
@@ -213,21 +315,21 @@ class VMDatabaseBridge:
             db_prev = svc.get("status")
             prev_status = prev_cached or (db_prev if db_prev in ("ONLINE", "OFFLINE") else None)
 
-            if prev_status == "ONLINE" and new_status == "OFFLINE":
-                down_alerts.append(
-                    {
+            if not muted:
+                if prev_status == "ONLINE" and new_status == "OFFLINE":
+                    down_alerts.append({
                         "server_name": host,
                         "severity": "CRITICAL",
                         "metric_name": f"Service: {svc['service_name']}",
                         "metric_value": f"{host}:{port} DOWN",
                         "message": f"Service '{svc['service_name']}' ({host}:{port}) went DOWN (TCP check failed).",
-                    }
-                )
-            elif prev_status == "OFFLINE" and new_status == "ONLINE":
-                detail = f"{latency_ms} ms" if latency_ms is not None else "port reachable"
-                service_recoveries.append(
-                    {"metric_name": f"Service: {svc['service_name']}", "detail": detail}
-                )
+                    })
+                elif prev_status == "OFFLINE" and new_status == "ONLINE":
+                    detail = f"{latency_ms} ms" if latency_ms is not None else "port reachable"
+                    service_recoveries.append({
+                        "metric_name": f"Service: {svc['service_name']}",
+                        "detail": detail,
+                    })
 
             check_row = {
                 "id": sid,
@@ -237,6 +339,14 @@ class VMDatabaseBridge:
             }
             with self._lock:
                 self._service_checks[sid] = check_row
+                for fsvc in self._fallback_services:
+                    if fsvc["id"] == sid:
+                        fsvc["checks_total"] = int(fsvc.get("checks_total", 0)) + 1
+                        if new_status == "ONLINE":
+                            fsvc["checks_ok"] = int(fsvc.get("checks_ok", 0)) + 1
+                        hist = list(fsvc.get("latency_history", []))
+                        hist.append(latency_ms)
+                        fsvc["latency_history"] = hist[-20:]
             service_checks_batch.append(check_row)
 
         server_checks_batch: List[Dict[str, Any]] = []
@@ -292,24 +402,53 @@ class VMDatabaseBridge:
         for alert_payload in down_alerts:
             self.create_alert(alert_payload)
 
-    def get_dashboard_state(self, live_snapshot: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "servers_checked": len(server_checks_batch),
+            "services_checked": len(service_checks_batch),
+        }
+
+    def probe_now(self, live_snapshot: Dict[str, Any]) -> Dict[str, Any]:
+        summary = self.run_health_checks(live_snapshot)
+        with self._lock:
+            srv_checks = list(self._pending_server_checks)
+            svc_checks = list(self._pending_service_checks)
+            svc_recoveries = list(self._pending_service_recoveries)
+            self._pending_server_checks = []
+            self._pending_service_checks = []
+            self._pending_service_recoveries = []
+        extra = {
+            "server_checks": srv_checks,
+            "service_checks": svc_checks,
+            "service_recoveries": svc_recoveries,
+        }
+        rpc = self._vm_rpc("save_checks", extra=extra)
+        self.add_log(f"On-demand probe completed ({summary['servers_checked']} servers, {summary['services_checked']} services)")
+        return {"ok": True, "persisted": bool(rpc.get("ok")), **summary}
+
+    def get_dashboard_state(
+        self,
+        live_snapshot: Dict[str, Any],
+        vm_snapshot: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         rpc = self._vm_rpc("get_state")
         if rpc.get("ok"):
             servers = rpc.get("servers", [])
             services = rpc.get("services", [])
             rules = rpc.get("rules", self._fallback_rules)
+            self._fallback_rules.update(rules)
             alerts = rpc.get("alerts", [])
         else:
             with self._lock:
                 servers = list(self._fallback_servers)
                 services = list(self._fallback_services)
-                rules = self._fallback_rules
+                rules = dict(self._fallback_rules)
                 alerts = [
                     {k: v for k, v in a.items() if k != "_created_ts"}
-                    for a in reversed(self._fallback_alerts[-25:])
+                    for a in reversed(self._fallback_alerts[-30:])
                 ]
 
         local_ips = {"127.0.0.1", "localhost", live_snapshot["host"].get("wsl_ip", "")}
+        vm_hostname = vm_snapshot["host"]["hostname"] if vm_snapshot else None
         enriched_servers = []
         with self._lock:
             srv_cache = dict(self._server_checks)
@@ -320,6 +459,7 @@ class VMDatabaseBridge:
             sid = int(s["id"])
             chk = srv_cache.get(sid)
             is_local = s["ip_address"] in local_ips
+            is_vm = (s["ip_address"] == self.host) or (vm_hostname is not None and s["hostname"] == vm_hostname)
 
             if chk:
                 s["status"] = chk["status"]
@@ -335,11 +475,21 @@ class VMDatabaseBridge:
                 s["mem_percent"] = live_snapshot["memory"]["percent"]
                 s["disk_percent"] = live_snapshot["disk"]["percent"]
                 s["uptime_seconds"] = live_snapshot["host"]["uptime_seconds"]
+                s["node_id"] = "wsl"
+            elif is_vm and vm_snapshot is not None:
+                s["status"] = "ONLINE"
+                s["cpu_percent"] = vm_snapshot["cpu_percent"]
+                s["mem_percent"] = vm_snapshot["memory"]["percent"]
+                s["disk_percent"] = vm_snapshot["disk"]["percent"]
+                s["uptime_seconds"] = vm_snapshot["host"]["uptime_seconds"]
+                s["os_type"] = vm_snapshot["host"]["distro"]
+                s["node_id"] = "vm"
             else:
                 s["cpu_percent"] = None
                 s["mem_percent"] = None
                 s["disk_percent"] = None
                 s["uptime_seconds"] = None
+                s["node_id"] = None
             enriched_servers.append(s)
 
         enriched_services = []
@@ -355,6 +505,10 @@ class VMDatabaseBridge:
                 item["status"] = item.get("status") or "UNCHECKED"
                 item["latency_ms"] = item.get("latency_ms")
                 item["last_checked"] = item.get("last_checked")
+            total_c = int(item.get("checks_total", 0))
+            ok_c = int(item.get("checks_ok", 0))
+            if item.get("uptime_percent") is None and total_c > 0:
+                item["uptime_percent"] = round((ok_c / total_c) * 100.0, 1)
             enriched_services.append(item)
 
         return {
@@ -372,6 +526,7 @@ class VMDatabaseBridge:
             "environment": data.get("environment", "Production").strip(),
             "os_type": data.get("os_type", "Ubuntu Linux").strip(),
             "role": data.get("role", "Application Server").strip(),
+            "muted": False,
         }
         rpc = self._vm_rpc("add_server", payload=payload)
         if not rpc.get("ok"):
@@ -379,13 +534,31 @@ class VMDatabaseBridge:
                 payload["id"] = self._next_server_id
                 self._next_server_id += 1
                 self._fallback_servers.append(payload)
+        self.add_log(f"Registered server '{payload['name']}' ({payload['ip_address']})")
         return rpc
+
+    def update_server(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        sid = int(data.get("id", 0))
+        payload: Dict[str, Any] = {"id": sid}
+        for k in ("name", "hostname", "ip_address", "environment", "os_type", "role", "muted"):
+            if k in data:
+                payload[k] = data[k]
+        rpc = self._vm_rpc("update_server", payload=payload)
+        with self._lock:
+            for s in self._fallback_servers:
+                if s["id"] == sid:
+                    for k, v in payload.items():
+                        if k != "id":
+                            s[k] = v
+        self.add_log(f"Updated server #{sid}")
+        return rpc if rpc.get("ok") else {"ok": True, "fallback": True}
 
     def delete_server(self, server_id: int) -> Dict[str, Any]:
         rpc = self._vm_rpc("delete_server", payload={"id": server_id})
         with self._lock:
             self._fallback_servers = [s for s in self._fallback_servers if s["id"] != server_id]
             self._server_checks.pop(server_id, None)
+        self.add_log(f"Removed server #{server_id}")
         return rpc
 
     def add_service(self, data: Dict[str, Any]) -> Dict[str, Any]:
@@ -394,6 +567,10 @@ class VMDatabaseBridge:
             "host": data.get("host", "127.0.0.1").strip(),
             "port": int(data.get("port", 80)),
             "protocol": data.get("protocol", "TCP").strip(),
+            "muted": False,
+            "checks_total": 0,
+            "checks_ok": 0,
+            "latency_history": [],
         }
         rpc = self._vm_rpc("add_service", payload=payload)
         if not rpc.get("ok"):
@@ -401,13 +578,31 @@ class VMDatabaseBridge:
                 payload["id"] = self._next_service_id
                 self._next_service_id += 1
                 self._fallback_services.append(payload)
+        self.add_log(f"Added port check '{payload['service_name']}' ({payload['host']}:{payload['port']})")
         return rpc
+
+    def update_service(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        sid = int(data.get("id", 0))
+        payload: Dict[str, Any] = {"id": sid}
+        for k in ("service_name", "host", "port", "protocol", "muted"):
+            if k in data:
+                payload[k] = data[k]
+        rpc = self._vm_rpc("update_service", payload=payload)
+        with self._lock:
+            for s in self._fallback_services:
+                if s["id"] == sid:
+                    for k, v in payload.items():
+                        if k != "id":
+                            s[k] = v
+        self.add_log(f"Updated port check #{sid}")
+        return rpc if rpc.get("ok") else {"ok": True, "fallback": True}
 
     def delete_service(self, service_id: int) -> Dict[str, Any]:
         rpc = self._vm_rpc("delete_service", payload={"id": service_id})
         with self._lock:
             self._fallback_services = [s for s in self._fallback_services if s["id"] != service_id]
             self._service_checks.pop(service_id, None)
+        self.add_log(f"Removed port check #{service_id}")
         return rpc
 
     def update_rules(self, data: Dict[str, Any]) -> Dict[str, Any]:
@@ -415,8 +610,19 @@ class VMDatabaseBridge:
             "cpu_warn": float(data.get("cpu_warn", 75.0)),
             "mem_warn": float(data.get("mem_warn", 80.0)),
             "disk_warn": float(data.get("disk_warn", 85.0)),
+            "cpu_crit": float(data.get("cpu_crit", 90.0)),
+            "mem_crit": float(data.get("mem_crit", 92.0)),
+            "disk_crit": float(data.get("disk_crit", 95.0)),
+            "cooldown_seconds": max(0, int(data.get("cooldown_seconds", self.alert_cooldown_seconds))),
+            "retention_days": max(1, int(data.get("retention_days", self.retention_days))),
+            "webhook_url": str(data.get("webhook_url", "")).strip(),
         }
         self._fallback_rules = payload
+        self.alert_cooldown_seconds = payload["cooldown_seconds"]
+        self.retention_days = payload["retention_days"]
+        self.add_log(
+            f"Saved rules (CPU {payload['cpu_warn']}/{payload['cpu_crit']}%, RAM {payload['mem_warn']}/{payload['mem_crit']}%, Disk {payload['disk_warn']}/{payload['disk_crit']}%, cooldown={payload['cooldown_seconds']}s, retention={payload['retention_days']}d)"
+        )
         return self._vm_rpc("update_rules", payload=payload)
 
     def _severity_rank(self, sev: str) -> int:
@@ -427,21 +633,22 @@ class VMDatabaseBridge:
             return 1
         return 0
 
-    def _evaluate_fallback_alerts(self, entry: Dict[str, Any], now_ts: float) -> None:
+    def _evaluate_fallback_alerts(self, entry: Dict[str, Any], now_ts: float) -> List[Dict[str, Any]]:
         server_name = entry["hostname"]
         checks = [
-            ("CPU Load", float(entry["cpu_percent"]), float(self._fallback_rules["cpu_warn"]), "CPU usage"),
-            ("Memory Usage", float(entry["mem_percent"]), float(self._fallback_rules["mem_warn"]), "Memory usage"),
-            ("Disk Usage", float(entry["disk_percent"]), float(self._fallback_rules["disk_warn"]), "Disk usage"),
+            ("CPU Load", float(entry["cpu_percent"]), float(self._fallback_rules["cpu_warn"]), float(self._fallback_rules.get("cpu_crit", 90.0)), "CPU usage"),
+            ("Memory Usage", float(entry["mem_percent"]), float(self._fallback_rules["mem_warn"]), float(self._fallback_rules.get("mem_crit", 92.0)), "Memory usage"),
+            ("Disk Usage", float(entry["disk_percent"]), float(self._fallback_rules["disk_warn"]), float(self._fallback_rules.get("disk_crit", 95.0)), "Disk usage"),
         ]
         now_str = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(now_ts))
-        cooldown = self.alert_cooldown_seconds
+        cooldown = int(self._fallback_rules.get("cooldown_seconds", self.alert_cooldown_seconds))
+        events: List[Dict[str, Any]] = []
 
         with self._lock:
-            for metric_name, val, warn_thr, label in checks:
-                crit_thr = min(95.0, warn_thr + 10.0)
+            for metric_name, val, warn_thr, crit_thr, label in checks:
+                crit_eff = max(warn_thr, crit_thr)
                 if val >= warn_thr:
-                    severity = "CRITICAL" if val >= crit_thr else "WARN"
+                    severity = "CRITICAL" if val >= crit_eff else "WARN"
                     new_rank = self._severity_rank(severity)
 
                     open_alerts = [
@@ -467,21 +674,29 @@ class VMDatabaseBridge:
 
                     aid = self._next_alert_id
                     self._next_alert_id += 1
-                    self._fallback_alerts.append(
-                        {
-                            "id": aid,
-                            "server_name": server_name,
-                            "severity": severity,
-                            "metric_name": metric_name,
-                            "metric_value": f"{val:.1f}%",
-                            "message": f"{label} {val:.1f}% exceeded threshold {warn_thr:.1f}%",
-                            "acknowledged": False,
-                            "created_at": now_str,
-                            "resolved_at": None,
-                            "auto_resolved": False,
-                            "_created_ts": now_ts,
-                        }
-                    )
+                    thr_used = crit_eff if severity == "CRITICAL" else warn_thr
+                    msg = f"{label} {val:.1f}% exceeded {severity.lower()} threshold {thr_used:.1f}%"
+                    self._fallback_alerts.append({
+                        "id": aid,
+                        "server_name": server_name,
+                        "severity": severity,
+                        "metric_name": metric_name,
+                        "metric_value": f"{val:.1f}%",
+                        "message": msg,
+                        "acknowledged": False,
+                        "created_at": now_str,
+                        "resolved_at": None,
+                        "auto_resolved": False,
+                        "_created_ts": now_ts,
+                    })
+                    events.append({
+                        "event": "alert",
+                        "server_name": server_name,
+                        "severity": severity,
+                        "metric_name": metric_name,
+                        "metric_value": f"{val:.1f}%",
+                        "message": msg,
+                    })
                     if len(self._fallback_alerts) > 100:
                         self._fallback_alerts = self._fallback_alerts[-100:]
                 else:
@@ -496,6 +711,15 @@ class VMDatabaseBridge:
                             a["auto_resolved"] = True
                             a["resolved_at"] = now_str
                             a["message"] = f"{a['message']} — Recovered ({val:.1f}% < {warn_thr:.1f}%)"
+                            events.append({
+                                "event": "recovered",
+                                "server_name": server_name,
+                                "severity": "RECOVERED",
+                                "metric_name": metric_name,
+                                "metric_value": f"{val:.1f}%",
+                                "message": a["message"],
+                            })
+        return events
 
     def create_alert(self, data: Dict[str, Any]) -> Dict[str, Any]:
         payload = {
@@ -506,26 +730,26 @@ class VMDatabaseBridge:
             "message": data.get("message", "Operator triggered a test alert event."),
         }
         rpc = self._vm_rpc("create_alert", payload=payload)
+        self.add_log(f"Alert [{payload['severity']}] {payload['server_name']} — {payload['metric_name']}: {payload['message']}")
+        self._fire_webhooks_async([{"event": "alert", **payload}])
         if not rpc.get("ok"):
             now_ts = time.time()
             with self._lock:
                 aid = self._next_alert_id
                 self._next_alert_id += 1
-                self._fallback_alerts.append(
-                    {
-                        "id": aid,
-                        "server_name": payload["server_name"],
-                        "severity": payload["severity"],
-                        "metric_name": payload["metric_name"],
-                        "metric_value": payload["metric_value"],
-                        "message": payload["message"],
-                        "acknowledged": False,
-                        "created_at": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(now_ts)),
-                        "resolved_at": None,
-                        "auto_resolved": False,
-                        "_created_ts": now_ts,
-                    }
-                )
+                self._fallback_alerts.append({
+                    "id": aid,
+                    "server_name": payload["server_name"],
+                    "severity": payload["severity"],
+                    "metric_name": payload["metric_name"],
+                    "metric_value": payload["metric_value"],
+                    "message": payload["message"],
+                    "acknowledged": False,
+                    "created_at": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(now_ts)),
+                    "resolved_at": None,
+                    "auto_resolved": False,
+                    "_created_ts": now_ts,
+                })
             return {"ok": True, "id": aid, "fallback": True}
         return rpc
 
@@ -538,9 +762,35 @@ class VMDatabaseBridge:
                     a["acknowledged"] = True
                     if not a.get("resolved_at"):
                         a["resolved_at"] = now_str
+        self.add_log(f"Resolved alert #{alert_id}")
         if not rpc.get("ok"):
             return {"ok": True, "fallback": True}
         return rpc
+
+    def ack_all_alerts(self) -> Dict[str, Any]:
+        rpc = self._vm_rpc("ack_all_alerts")
+        now_str = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
+        with self._lock:
+            for a in self._fallback_alerts:
+                if not a["acknowledged"]:
+                    a["acknowledged"] = True
+                    if not a.get("resolved_at"):
+                        a["resolved_at"] = now_str
+        self.add_log("Resolved all active alerts")
+        return rpc if rpc.get("ok") else {"ok": True, "fallback": True}
+
+    def prune_now(self, retention_days: Optional[int] = None) -> Dict[str, Any]:
+        days = max(1, int(retention_days or self.retention_days))
+        rpc = self._vm_rpc("prune_now", payload={"retention_days": days})
+        cutoff_ts = time.time() - (days * 86400)
+        with self._lock:
+            before = len(self._memory_buffer)
+            self._memory_buffer = [r for r in self._memory_buffer if r.get("_recorded_ts", 0) >= cutoff_ts]
+            local_deleted = before - len(self._memory_buffer)
+        self.add_log(f"Retention prune ran (keep {days}d, vm_deleted={rpc.get('deleted', 0)}, local_deleted={local_deleted})")
+        if rpc.get("ok"):
+            return rpc
+        return {"ok": True, "deleted": local_deleted, "remaining": len(self._memory_buffer), "fallback": True}
 
     def record_snapshot(self, snapshot: Dict[str, Any]) -> Dict[str, Any]:
         now_ts = time.time()
@@ -587,8 +837,10 @@ class VMDatabaseBridge:
         if rpc.get("ok"):
             entry["id"] = int(rpc.get("id", entry["id"]))
             entry["storage_target"] = "vm_sqlite"
+            self._fire_webhooks_async(rpc.get("alert_events") or [])
         else:
-            self._evaluate_fallback_alerts(entry, now_ts)
+            evts = self._evaluate_fallback_alerts(entry, now_ts)
+            self._fire_webhooks_async(evts)
             if svc_recoveries:
                 now_str = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(now_ts))
                 with self._lock:
