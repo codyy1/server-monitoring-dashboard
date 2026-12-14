@@ -68,6 +68,10 @@
 
   let mainHoveredIndex = null;
   let historyHoveredIndex = null;
+  let analyticsHoverIndex = null;
+  let analyticsRange = "24h";
+  let analyticsHost = "all";
+  let latestAnalytics = null;
   let selectedProcess = null;
   let sigtermArmedPid = null;
 
@@ -311,6 +315,44 @@
     refreshLogsBtn: document.getElementById("refresh-logs-btn"),
     logConsoleOutput: document.getElementById("log-console-output"),
 
+    // Analytics tab
+    analyticsHostSelect: document.getElementById("analytics-host-select"),
+    analyticsRangeSelect: document.getElementById("analytics-range-select"),
+    analyticsSamplesBadge: document.getElementById("analytics-samples-badge"),
+    refreshAnalyticsBtn: document.getElementById("refresh-analytics-btn"),
+    exportAnalyticsBtn: document.getElementById("export-analytics-btn"),
+    anHealthBadge: document.getElementById("an-health-badge"),
+    anHealthScore: document.getElementById("an-health-score"),
+    anUptimeSub: document.getElementById("an-uptime-sub"),
+    anCpuPeak: document.getElementById("an-cpu-peak"),
+    anCpuP95: document.getElementById("an-cpu-p95"),
+    anCpuSub: document.getElementById("an-cpu-sub"),
+    anMemPeak: document.getElementById("an-mem-peak"),
+    anMemP95: document.getElementById("an-mem-p95"),
+    anMemSub: document.getElementById("an-mem-sub"),
+    anAnomaliesPill: document.getElementById("an-anomalies-pill"),
+    anIncidentsTotal: document.getElementById("an-incidents-total"),
+    anMttrSub: document.getElementById("an-mttr-sub"),
+    anTrendHover: document.getElementById("an-trend-hover"),
+    anAnomalyChart: document.getElementById("analytics-anomaly-chart"),
+    anPercentileChart: document.getElementById("analytics-percentile-chart"),
+    anHostLegend: document.getElementById("an-host-legend"),
+    anHostChart: document.getElementById("analytics-host-chart"),
+    anDistChart: document.getElementById("analytics-dist-chart"),
+    anForecastChart: document.getElementById("analytics-forecast-chart"),
+    anSpikesCount: document.getElementById("an-spikes-count"),
+    anAnomaliesTbody: document.getElementById("an-anomalies-tbody"),
+    anIncMttrBadge: document.getElementById("an-inc-mttr-badge"),
+    anIncCrit: document.getElementById("an-inc-crit"),
+    anIncWarn: document.getElementById("an-inc-warn"),
+    anIncAuto: document.getElementById("an-inc-auto"),
+    anIncManual: document.getElementById("an-inc-manual"),
+    anIncidentMetricBars: document.getElementById("an-incident-metric-bars"),
+
+    sidebarAuthBar: document.getElementById("sidebar-auth-bar"),
+    authUserLabel: document.getElementById("auth-user-label"),
+    logoutBtn: document.getElementById("logout-btn"),
+
     lastUpdatedVal: document.getElementById("last-updated-val"),
   };
 
@@ -341,8 +383,12 @@
     });
     mainHoveredIndex = null;
     historyHoveredIndex = null;
+    analyticsHoverIndex = null;
     if (targetId === "panel-logs") {
       fetchLogs();
+    }
+    if (targetId === "panel-analytics") {
+      fetchAnalytics();
     }
     requestAnimationFrame(() => redrawAllVisibleCharts());
   }
@@ -1331,9 +1377,752 @@
     });
   }
 
+  // ---- ANALYTICS GRAPHS & ENGINE ----
+  function formatDurationShort(sec) {
+    if (sec === null || sec === undefined) return "--";
+    const s = Math.round(Number(sec));
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60);
+    if (m < 60) return `${m}m ${s % 60}s`;
+    return `${Math.floor(m / 60)}h ${m % 60}m`;
+  }
+
+  function drawAnalyticsAnomalyChart() {
+    const info = prepCanvas(els.anAnomalyChart, 1020, 250);
+    if (!info) return;
+    const { ctx, w, h } = info;
+    ctx.clearRect(0, 0, w, h);
+
+    const gridColor = cssVar("--chart-grid", "#ececf0");
+    const axisColor = cssVar("--chart-axis", "#d4d4d8");
+    const mutedColor = cssVar("--text-muted", "#63636b");
+    const canvasBg = cssVar("--bg-canvas", "#ffffff");
+    const cpuCol = cssVar("--series-cpu", "#0055ff");
+    const cpuBand = cssVar("--series-cpu-fill", "rgba(0,85,255,0.12)");
+    const memCol = cssVar("--series-mem", "#0f766e");
+    const warnCol = cssVar("--status-warn", "#92400e");
+    const anomCol = cssVar("--series-threshold", "#dc2626");
+
+    const padL = 44;
+    const padR = 16;
+    const padT = 14;
+    const padB = 26;
+    const plotW = w - padL - padR;
+    const plotH = h - padT - padB;
+
+    // Grid
+    ctx.strokeStyle = gridColor;
+    ctx.lineWidth = 1;
+    ctx.fillStyle = mutedColor;
+    ctx.font = '10.5px "IBM Plex Mono", monospace';
+    ctx.textAlign = "right";
+    [0, 25, 50, 75, 100].forEach((val) => {
+      const y = Math.round(padT + plotH - (val / 100) * plotH) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(w - padR, y);
+      ctx.stroke();
+      ctx.fillText(`${val}%`, padL - 7, y + 3.5);
+    });
+    for (let c = 0; c <= 10; c++) {
+      const x = Math.round(padL + (plotW / 10) * c) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(x, padT);
+      ctx.lineTo(x, padT + plotH);
+      ctx.stroke();
+    }
+    ctx.textAlign = "left";
+
+    const tl = (latestAnalytics && latestAnalytics.timeline) || [];
+    const rules = (latestAnalytics && latestAnalytics.rules) || latestRules;
+
+    // CPU warn threshold reference line
+    if (rules.cpu_warn > 0 && rules.cpu_warn <= 100) {
+      const ty = Math.round(padT + plotH - (rules.cpu_warn / 100) * plotH) + 0.5;
+      ctx.save();
+      ctx.strokeStyle = warnCol;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(padL, ty);
+      ctx.lineTo(w - padR, ty);
+      ctx.stroke();
+      ctx.fillStyle = warnCol;
+      ctx.font = '10px "IBM Plex Mono", monospace';
+      ctx.textAlign = "right";
+      ctx.fillText(`CPU warn ${rules.cpu_warn}%`, w - padR - 4, ty - 3);
+      ctx.restore();
+    }
+
+    if (!tl.length) {
+      ctx.fillStyle = mutedColor;
+      ctx.font = '12.5px "Plus Jakarta Sans", sans-serif';
+      ctx.textAlign = "center";
+      ctx.fillText("Not enough stored snapshots in this window yet.", padL + plotW / 2, padT + plotH / 2);
+      ctx.textAlign = "left";
+      return;
+    }
+
+    const xAt = (idx) => (tl.length === 1 ? padL + plotW / 2 : padL + (idx / (tl.length - 1)) * plotW);
+    const yAt = (v) => padT + plotH - (Math.min(100, Math.max(0, Number(v || 0))) / 100) * plotH;
+
+    // CPU avg-to-max peak envelope band
+    if (tl.length > 1) {
+      ctx.beginPath();
+      tl.forEach((pt, i) => {
+        if (i === 0) ctx.moveTo(xAt(i), yAt(pt.max_cpu));
+        else ctx.lineTo(xAt(i), yAt(pt.max_cpu));
+      });
+      for (let i = tl.length - 1; i >= 0; i--) {
+        ctx.lineTo(xAt(i), yAt(tl[i].avg_cpu));
+      }
+      ctx.closePath();
+      ctx.fillStyle = cpuBand;
+      ctx.fill();
+
+      // RAM avg (dashed)
+      ctx.save();
+      ctx.strokeStyle = memCol;
+      ctx.lineWidth = 1.75;
+      ctx.setLineDash([5, 4]);
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      tl.forEach((pt, i) => {
+        if (i === 0) ctx.moveTo(xAt(i), yAt(pt.avg_mem));
+        else ctx.lineTo(xAt(i), yAt(pt.avg_mem));
+      });
+      ctx.stroke();
+      ctx.restore();
+
+      // CPU avg (solid)
+      ctx.save();
+      ctx.strokeStyle = cpuCol;
+      ctx.lineWidth = 2;
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      tl.forEach((pt, i) => {
+        if (i === 0) ctx.moveTo(xAt(i), yAt(pt.avg_cpu));
+        else ctx.lineTo(xAt(i), yAt(pt.avg_cpu));
+      });
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Anomaly diamond markers
+    tl.forEach((pt, i) => {
+      if (!pt.has_anomaly) return;
+      const ax = xAt(i);
+      const ay = yAt(pt.max_cpu);
+      ctx.save();
+      ctx.translate(ax, ay);
+      ctx.rotate(Math.PI / 4);
+      ctx.fillStyle = anomCol;
+      ctx.strokeStyle = canvasBg;
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(-4.5, -4.5, 9, 9);
+      ctx.strokeRect(-4.5, -4.5, 9, 9);
+      ctx.restore();
+    });
+
+    // Hover crosshair
+    if (analyticsHoverIndex !== null && analyticsHoverIndex >= 0 && analyticsHoverIndex < tl.length) {
+      const pt = tl[analyticsHoverIndex];
+      const hx = Math.round(xAt(analyticsHoverIndex)) + 0.5;
+      ctx.save();
+      ctx.strokeStyle = axisColor;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([2, 3]);
+      ctx.beginPath();
+      ctx.moveTo(hx, padT);
+      ctx.lineTo(hx, padT + plotH);
+      ctx.stroke();
+      ctx.restore();
+
+      [
+        { v: pt.avg_cpu, col: cpuCol },
+        { v: pt.avg_mem, col: memCol },
+      ].forEach((dot) => {
+        ctx.save();
+        ctx.fillStyle = dot.col;
+        ctx.strokeStyle = canvasBg;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(hx, yAt(dot.v), 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      });
+    }
+
+    // X-axis ticks
+    ctx.fillStyle = mutedColor;
+    ctx.font = '10.5px "IBM Plex Mono", monospace';
+    ctx.textAlign = "left";
+    ctx.fillText(shortTime(tl[0].ts), padL, h - 7);
+    if (tl.length > 2) {
+      ctx.textAlign = "center";
+      ctx.fillText(shortTime(tl[Math.floor(tl.length / 2)].ts), padL + plotW / 2, h - 7);
+    }
+    if (tl.length > 1) {
+      ctx.textAlign = "right";
+      ctx.fillText(shortTime(tl[tl.length - 1].ts), w - padR, h - 7);
+      ctx.textAlign = "left";
+    }
+  }
+
+  if (els.anAnomalyChart) {
+    els.anAnomalyChart.addEventListener("mousemove", (e) => {
+      const tl = (latestAnalytics && latestAnalytics.timeline) || [];
+      if (!tl.length) return;
+      const rect = els.anAnomalyChart.getBoundingClientRect();
+      const padL = 44;
+      const padR = 16;
+      const plotW = Math.max(1, rect.width - padL - padR);
+      const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left - padL) / plotW));
+      const idx = tl.length === 1 ? 0 : Math.round(ratio * (tl.length - 1));
+      if (idx !== analyticsHoverIndex) {
+        analyticsHoverIndex = idx;
+        const pt = tl[idx];
+        els.anTrendHover.textContent = `${pt.ts} (${pt.samples} samples) — CPU avg ${pt.avg_cpu}% / peak ${pt.max_cpu}% · RAM avg ${pt.avg_mem}%${pt.has_anomaly ? " · ANOMALY" : ""}`;
+        drawAnalyticsAnomalyChart();
+      }
+    });
+    els.anAnomalyChart.addEventListener("mouseleave", () => {
+      if (analyticsHoverIndex !== null) {
+        analyticsHoverIndex = null;
+        els.anTrendHover.textContent = "CPU avg & peak band, RAM avg, alert threshold, and statistical spikes (> μ + 2σ)";
+        drawAnalyticsAnomalyChart();
+      }
+    });
+  }
+
+  function drawAnalyticsPercentileChart() {
+    const info = prepCanvas(els.anPercentileChart, 520, 215);
+    if (!info) return;
+    const { ctx, w, h } = info;
+    ctx.clearRect(0, 0, w, h);
+
+    const gridColor = cssVar("--chart-grid", "#ececf0");
+    const mutedColor = cssVar("--text-muted", "#63636b");
+    const primaryColor = cssVar("--text-primary", "#09090b");
+    const p50Col = cssVar("--border-strong", "#a1a1aa");
+    const p95Col = cssVar("--series-cpu", "#0055ff");
+    const maxCol = cssVar("--series-disk", "#18181b");
+
+    const pct = latestAnalytics && latestAnalytics.percentiles;
+    if (!pct || !latestAnalytics.sample_count) {
+      ctx.fillStyle = mutedColor;
+      ctx.font = '12.5px "Plus Jakarta Sans", sans-serif';
+      ctx.textAlign = "center";
+      ctx.fillText("No samples available for percentile breakdown.", w / 2, h / 2);
+      ctx.textAlign = "left";
+      return;
+    }
+
+    const groups = [
+      { label: "CPU", vals: [pct.cpu.p50, pct.cpu.p95, pct.cpu.max] },
+      { label: "Memory", vals: [pct.mem.p50, pct.mem.p95, pct.mem.max] },
+      { label: "Disk", vals: [pct.disk.p50, pct.disk.p95, pct.disk.max] },
+    ];
+    const colors = [p50Col, p95Col, maxCol];
+    const padL = 40;
+    const padR = 14;
+    const padT = 26;
+    const padB = 30;
+    const plotW = w - padL - padR;
+    const plotH = h - padT - padB;
+
+    ctx.strokeStyle = gridColor;
+    ctx.lineWidth = 1;
+    ctx.fillStyle = mutedColor;
+    ctx.font = '10.5px "IBM Plex Mono", monospace';
+    ctx.textAlign = "right";
+    [0, 25, 50, 75, 100].forEach((val) => {
+      const y = Math.round(padT + plotH - (val / 100) * plotH) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(w - padR, y);
+      ctx.stroke();
+      ctx.fillText(`${val}%`, padL - 6, y + 3.5);
+    });
+
+    const groupW = plotW / groups.length;
+    const barW = Math.min(34, Math.max(14, (groupW - 32) / 3));
+    const barGap = 5;
+
+    groups.forEach((g, gi) => {
+      const cx = padL + gi * groupW + groupW / 2;
+      const totalW = barW * 3 + barGap * 2;
+      const startX = cx - totalW / 2;
+
+      g.vals.forEach((val, bi) => {
+        const clamped = Math.min(100, Math.max(0, Number(val || 0)));
+        const bh = Math.max(2, (clamped / 100) * plotH);
+        const bx = startX + bi * (barW + barGap);
+        const by = padT + plotH - bh;
+        ctx.fillStyle = colors[bi];
+        ctx.fillRect(bx, by, barW, bh);
+
+        ctx.fillStyle = primaryColor;
+        ctx.font = '10px "IBM Plex Mono", monospace';
+        ctx.textAlign = "center";
+        ctx.fillText(`${clamped.toFixed(0)}%`, bx + barW / 2, by - 4);
+      });
+
+      ctx.fillStyle = mutedColor;
+      ctx.font = '12px "Plus Jakarta Sans", sans-serif';
+      ctx.textAlign = "center";
+      ctx.fillText(g.label, cx, h - 9);
+    });
+    ctx.textAlign = "left";
+  }
+
+  function drawAnalyticsHostChart() {
+    const info = prepCanvas(els.anHostChart, 520, 215);
+    if (!info) return;
+    const { ctx, w, h } = info;
+    ctx.clearRect(0, 0, w, h);
+
+    const gridColor = cssVar("--chart-grid", "#ececf0");
+    const mutedColor = cssVar("--text-muted", "#63636b");
+    const primaryColor = cssVar("--text-primary", "#09090b");
+    const palette = [
+      cssVar("--series-cpu", "#0055ff"),
+      cssVar("--series-mem", "#0f766e"),
+      cssVar("--series-disk", "#18181b"),
+      cssVar("--series-net-rx", "#0284c7"),
+    ];
+
+    const hosts = (latestAnalytics && latestAnalytics.host_comparison) || [];
+    if (els.anHostLegend) {
+      els.anHostLegend.innerHTML = hosts
+        .slice(0, 4)
+        .map(
+          (hc, i) =>
+            `<span class="legend-item"><span class="legend-swatch" style="background:${palette[i % palette.length]}"></span>${esc(hc.hostname)} (${hc.samples})</span>`
+        )
+        .join("");
+    }
+
+    if (!hosts.length) {
+      ctx.fillStyle = mutedColor;
+      ctx.font = '12.5px "Plus Jakarta Sans", sans-serif';
+      ctx.textAlign = "center";
+      ctx.fillText("No host snapshots recorded yet.", w / 2, h / 2);
+      ctx.textAlign = "left";
+      return;
+    }
+
+    const metrics = [
+      { label: "Avg CPU", key: "avg_cpu" },
+      { label: "P95 CPU", key: "p95_cpu" },
+      { label: "Avg RAM", key: "avg_mem" },
+      { label: "Disk", key: "avg_disk" },
+    ];
+    const shownHosts = hosts.slice(0, 4);
+    const padL = 40;
+    const padR = 14;
+    const padT = 26;
+    const padB = 30;
+    const plotW = w - padL - padR;
+    const plotH = h - padT - padB;
+
+    ctx.strokeStyle = gridColor;
+    ctx.lineWidth = 1;
+    ctx.fillStyle = mutedColor;
+    ctx.font = '10.5px "IBM Plex Mono", monospace';
+    ctx.textAlign = "right";
+    [0, 25, 50, 75, 100].forEach((val) => {
+      const y = Math.round(padT + plotH - (val / 100) * plotH) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(w - padR, y);
+      ctx.stroke();
+      ctx.fillText(`${val}%`, padL - 6, y + 3.5);
+    });
+
+    const groupW = plotW / metrics.length;
+    const barGap = 4;
+    const barW = Math.min(28, Math.max(10, (groupW - 24 - barGap * (shownHosts.length - 1)) / shownHosts.length));
+
+    metrics.forEach((met, mi) => {
+      const cx = padL + mi * groupW + groupW / 2;
+      const totalW = barW * shownHosts.length + barGap * (shownHosts.length - 1);
+      const startX = cx - totalW / 2;
+
+      shownHosts.forEach((hc, hi) => {
+        const val = Math.min(100, Math.max(0, Number(hc[met.key] || 0)));
+        const bh = Math.max(2, (val / 100) * plotH);
+        const bx = startX + hi * (barW + barGap);
+        const by = padT + plotH - bh;
+        ctx.fillStyle = palette[hi % palette.length];
+        ctx.fillRect(bx, by, barW, bh);
+
+        ctx.fillStyle = primaryColor;
+        ctx.font = '9.5px "IBM Plex Mono", monospace';
+        ctx.textAlign = "center";
+        ctx.fillText(`${val.toFixed(0)}%`, bx + barW / 2, by - 4);
+      });
+
+      ctx.fillStyle = mutedColor;
+      ctx.font = '11.5px "Plus Jakarta Sans", sans-serif';
+      ctx.textAlign = "center";
+      ctx.fillText(met.label, cx, h - 9);
+    });
+    ctx.textAlign = "left";
+  }
+
+  function drawAnalyticsDistChart() {
+    const info = prepCanvas(els.anDistChart, 520, 215);
+    if (!info) return;
+    const { ctx, w, h } = info;
+    ctx.clearRect(0, 0, w, h);
+
+    const gridColor = cssVar("--chart-grid", "#ececf0");
+    const mutedColor = cssVar("--text-muted", "#63636b");
+    const primaryColor = cssVar("--text-primary", "#09090b");
+    const cpuCol = cssVar("--series-cpu", "#0055ff");
+    const memCol = cssVar("--series-mem", "#0f766e");
+
+    const dist = latestAnalytics && latestAnalytics.distribution;
+    if (!dist || !latestAnalytics.sample_count) {
+      ctx.fillStyle = mutedColor;
+      ctx.font = '12.5px "Plus Jakarta Sans", sans-serif';
+      ctx.textAlign = "center";
+      ctx.fillText("No samples available for histogram.", w / 2, h / 2);
+      ctx.textAlign = "left";
+      return;
+    }
+
+    const labels = dist.labels || [];
+    const cCounts = dist.cpu_counts || [];
+    const mCounts = dist.mem_counts || [];
+    const maxCnt = Math.max(4, ...cCounts, ...mCounts);
+    const ceilCnt = niceCeiling(maxCnt, 5);
+
+    const padL = 36;
+    const padR = 12;
+    const padT = 20;
+    const padB = 30;
+    const plotW = w - padL - padR;
+    const plotH = h - padT - padB;
+
+    ctx.strokeStyle = gridColor;
+    ctx.lineWidth = 1;
+    ctx.fillStyle = mutedColor;
+    ctx.font = '10.5px "IBM Plex Mono", monospace';
+    ctx.textAlign = "right";
+    for (let r = 0; r <= 4; r++) {
+      const val = Math.round(ceilCnt * (1 - r / 4));
+      const y = Math.round(padT + (plotH / 4) * r) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(w - padR, y);
+      ctx.stroke();
+      ctx.fillText(String(val), padL - 6, y + 3.5);
+    }
+
+    const groupW = plotW / Math.max(1, labels.length);
+    const barGap = 3;
+    const barW = Math.min(22, Math.max(8, (groupW - 14) / 2));
+
+    labels.forEach((lbl, i) => {
+      const cx = padL + i * groupW + groupW / 2;
+      const startX = cx - (barW * 2 + barGap) / 2;
+      [
+        { cnt: cCounts[i] || 0, col: cpuCol },
+        { cnt: mCounts[i] || 0, col: memCol },
+      ].forEach((item, bi) => {
+        const bh = item.cnt > 0 ? Math.max(2, (item.cnt / ceilCnt) * plotH) : 0;
+        const bx = startX + bi * (barW + barGap);
+        const by = padT + plotH - bh;
+        if (bh > 0) {
+          ctx.fillStyle = item.col;
+          ctx.fillRect(bx, by, barW, bh);
+          ctx.fillStyle = primaryColor;
+          ctx.font = '9.5px "IBM Plex Mono", monospace';
+          ctx.textAlign = "center";
+          ctx.fillText(String(item.cnt), bx + barW / 2, by - 4);
+        }
+      });
+
+      ctx.fillStyle = mutedColor;
+      ctx.font = '10.5px "IBM Plex Mono", monospace';
+      ctx.textAlign = "center";
+      ctx.fillText(lbl, cx, h - 9);
+    });
+    ctx.textAlign = "left";
+  }
+
+  function drawAnalyticsForecastChart() {
+    const info = prepCanvas(els.anForecastChart, 520, 215);
+    if (!info) return;
+    const { ctx, w, h } = info;
+    ctx.clearRect(0, 0, w, h);
+
+    const mutedColor = cssVar("--text-muted", "#63636b");
+    const primaryColor = cssVar("--text-primary", "#09090b");
+    const trackColor = cssVar("--bg-hover", "#f4f4f5");
+    const gridColor = cssVar("--chart-grid", "#ececf0");
+    const memCol = cssVar("--series-mem", "#0f766e");
+    const diskCol = cssVar("--series-disk", "#18181b");
+    const warnCol = cssVar("--status-warn", "#92400e");
+    const critCol = cssVar("--series-threshold", "#dc2626");
+
+    const fc = latestAnalytics && latestAnalytics.forecast;
+    if (!fc) {
+      ctx.fillStyle = mutedColor;
+      ctx.font = '12.5px "Plus Jakarta Sans", sans-serif';
+      ctx.textAlign = "center";
+      ctx.fillText("Forecast data unavailable.", w / 2, h / 2);
+      ctx.textAlign = "left";
+      return;
+    }
+
+    const fcHostSuffix = fc.host && fc.host !== "all" ? ` · ${fc.host}` : "";
+    const rows = [
+      { title: `Memory (RAM)${fcHostSuffix}`, data: fc.mem, color: memCol },
+      { title: `Disk Storage (/)${fcHostSuffix}`, data: fc.disk, color: diskCol },
+    ];
+    const padL = 18;
+    const padR = 18;
+    const barW = Math.max(80, w - padL - padR);
+    const blockH = (h - 20) / 2;
+
+    rows.forEach((row, idx) => {
+      const d = row.data;
+      const topY = 14 + idx * blockH;
+      const barY = topY + 26;
+      const barH = 18;
+
+      // Header row
+      ctx.fillStyle = primaryColor;
+      ctx.font = '600 13px "Plus Jakarta Sans", sans-serif';
+      ctx.textAlign = "left";
+      ctx.fillText(row.title, padL, topY + 14);
+
+      ctx.fillStyle = mutedColor;
+      ctx.font = '11.5px "IBM Plex Mono", monospace';
+      ctx.textAlign = "right";
+      ctx.fillText(
+        `Now ${d.current}% · +24h ${d.projected_24h}% · ${d.status}`,
+        w - padR,
+        topY + 14
+      );
+
+      // Scale ticks
+      ctx.strokeStyle = gridColor;
+      ctx.lineWidth = 1;
+      [0, 25, 50, 75, 100].forEach((p) => {
+        const gx = Math.round(padL + (p / 100) * barW) + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(gx, barY - 2);
+        ctx.lineTo(gx, barY + barH + 2);
+        ctx.stroke();
+      });
+
+      // Track
+      ctx.fillStyle = trackColor;
+      ctx.fillRect(padL, barY, barW, barH);
+
+      // Projected 24h delta extension (if growing)
+      if (d.projected_24h > d.current) {
+        const x1 = padL + (Math.min(100, d.current) / 100) * barW;
+        const x2 = padL + (Math.min(100, d.projected_24h) / 100) * barW;
+        ctx.fillStyle = "rgba(220, 38, 38, 0.22)";
+        ctx.fillRect(x1, barY, Math.max(2, x2 - x1), barH);
+      }
+
+      // Current utilization fill
+      const cw = Math.max(3, (Math.min(100, d.current) / 100) * barW);
+      ctx.fillStyle = d.current >= d.warn_thr ? critCol : row.color;
+      ctx.fillRect(padL, barY, cw, barH);
+
+      // Warning threshold vertical marker
+      const wx = Math.round(padL + (Math.min(100, d.warn_thr) / 100) * barW) + 0.5;
+      ctx.strokeStyle = warnCol;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(wx, barY - 4);
+      ctx.lineTo(wx, barY + barH + 4);
+      ctx.stroke();
+
+      // Subcaption
+      ctx.fillStyle = mutedColor;
+      ctx.font = '11px "IBM Plex Mono", monospace';
+      ctx.textAlign = "left";
+      ctx.fillText(
+        `Headroom: ${d.headroom}% below warn (${d.warn_thr}%)`,
+        padL,
+        barY + barH + 18
+      );
+      ctx.textAlign = "right";
+      const slopeSign = d.slope_per_hour >= 0 ? "+" : "";
+      ctx.fillText(`Trend ${slopeSign}${d.slope_per_hour}% / hr`, w - padR, barY + barH + 18);
+    });
+    ctx.textAlign = "left";
+  }
+
+  function renderAnalytics(an) {
+    latestAnalytics = an;
+    if (!an) return;
+
+    // Host filter dropdown sync
+    const hostOptions = ["all", ...(an.hosts || [])];
+    if (document.activeElement !== els.analyticsHostSelect) {
+      els.analyticsHostSelect.innerHTML = hostOptions
+        .map(
+          (h) =>
+            `<option value="${esc(h)}" ${h === analyticsHost ? "selected" : ""}>${h === "all" ? "All hosts" : esc(h)}</option>`
+        )
+        .join("");
+    }
+
+    els.analyticsSamplesBadge.textContent = `${an.sample_count} ${an.sample_count === 1 ? "sample" : "samples"}`;
+
+    const hCls =
+      an.health_score >= 90 ? "online" : an.health_score >= 75 ? "online" : an.health_score >= 50 ? "warn" : "offline";
+    els.anHealthBadge.className = `status-badge ${hCls}`;
+    els.anHealthBadge.textContent = an.health_label || "Healthy";
+    els.anHealthScore.textContent = `${an.health_score} / 100`;
+    els.anUptimeSub.textContent = `Service uptime ${Number(an.service_uptime_avg || 100).toFixed(1)}%`;
+
+    const pct = an.percentiles || {};
+    const cpu = pct.cpu || {};
+    const mem = pct.mem || {};
+    const fc = an.forecast || {};
+
+    els.anCpuP95.textContent = `${Number(cpu.p95 || 0).toFixed(1)}%`;
+    els.anCpuPeak.textContent = `Peak ${Number(cpu.max || 0).toFixed(1)}%`;
+    els.anCpuSub.textContent = `Avg ${Number(cpu.avg || 0).toFixed(1)}% · σ ${Number(cpu.stddev || 0).toFixed(1)}%`;
+
+    els.anMemP95.textContent = `${Number(mem.p95 || 0).toFixed(1)}%`;
+    els.anMemPeak.textContent = `Peak ${Number(mem.max || 0).toFixed(1)}%`;
+    els.anMemSub.textContent = `Avg ${Number(mem.avg || 0).toFixed(1)}% · Headroom ${fc.mem ? fc.mem.headroom : "--"}%`;
+
+    const inc = an.incidents || {};
+    const anomCnt = Number(an.anomaly_count || 0);
+    els.anAnomaliesPill.textContent = `${anomCnt} ${anomCnt === 1 ? "spike" : "spikes"}`;
+    els.anIncidentsTotal.textContent = `${inc.total || 0} ${inc.total === 1 ? "alert" : "alerts"}`;
+    const mttrTxt = formatDurationShort(inc.mttr_seconds);
+    els.anMttrSub.textContent = `MTTR ${mttrTxt} · ${inc.open || 0} open`;
+    els.anIncMttrBadge.textContent = `MTTR ${mttrTxt}`;
+
+    // Anomalies table
+    const anoms = an.anomalies || [];
+    els.anSpikesCount.textContent = `${anomCnt} detected`;
+    if (!anoms.length) {
+      els.anAnomaliesTbody.innerHTML = `<tr><td colspan="6" class="state-cell">No statistical spikes or threshold breaches detected in this window.</td></tr>`;
+    } else {
+      els.anAnomaliesTbody.innerHTML = anoms
+        .map(
+          (a) => `
+        <tr>
+          <td class="mono-value" title="${esc(a.recorded_at)}">${esc(shortTime(a.recorded_at))}</td>
+          <td><strong>${esc(a.hostname)}</strong></td>
+          <td>${esc(a.metric)}</td>
+          <td class="mono-value num-col">${Number(a.value).toFixed(1)}%</td>
+          <td class="mono-value num-col">${Number(a.baseline).toFixed(1)}%</td>
+          <td><span class="status-badge offline">${esc(a.reason)}</span></td>
+        </tr>`
+        )
+        .join("");
+    }
+
+    // Incident breakdown
+    const sev = inc.by_severity || {};
+    els.anIncCrit.textContent = String(sev.CRITICAL || 0);
+    els.anIncWarn.textContent = String(sev.WARN || 0);
+    els.anIncAuto.textContent = String(inc.auto_recovered || 0);
+    els.anIncManual.textContent = String(inc.manual_resolved || 0);
+
+    const byMet = inc.by_metric || [];
+    if (!byMet.length) {
+      els.anIncidentMetricBars.innerHTML = `<p class="muted-small">No alert incidents recorded in the selected window.</p>`;
+    } else {
+      const maxM = Math.max(1, ...byMet.map((m) => m.count));
+      els.anIncidentMetricBars.innerHTML = byMet
+        .map(
+          (m) => `
+        <div class="inc-bar-row">
+          <div class="inc-bar-head">
+            <span>${esc(m.metric)}</span>
+            <span class="mono-value muted-small">${m.count}</span>
+          </div>
+          <div class="inc-bar-track">
+            <div class="inc-bar-fill" style="width:${((m.count / maxM) * 100).toFixed(1)}%"></div>
+          </div>
+        </div>`
+        )
+        .join("");
+    }
+
+    drawAllAnalyticsCharts();
+  }
+
+  function drawAllAnalyticsCharts() {
+    drawAnalyticsAnomalyChart();
+    drawAnalyticsPercentileChart();
+    drawAnalyticsHostChart();
+    drawAnalyticsDistChart();
+    drawAnalyticsForecastChart();
+  }
+
+  async function fetchAnalytics() {
+    try {
+      const res = await fetch(
+        `/api/analytics?range=${encodeURIComponent(analyticsRange)}&host=${encodeURIComponent(analyticsHost)}`
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (data.analytics) {
+        renderAnalytics(data.analytics);
+      }
+    } catch (err) {
+      if (els.anTrendHover) {
+        els.anTrendHover.textContent = `Unable to load analytics: ${err.message}`;
+      }
+    }
+  }
+
+  if (els.analyticsRangeSelect) {
+    els.analyticsRangeSelect.addEventListener("change", (e) => {
+      analyticsRange = e.target.value || "24h";
+      analyticsHoverIndex = null;
+      fetchAnalytics();
+    });
+  }
+  if (els.analyticsHostSelect) {
+    els.analyticsHostSelect.addEventListener("change", (e) => {
+      analyticsHost = e.target.value || "all";
+      analyticsHoverIndex = null;
+      fetchAnalytics();
+    });
+  }
+  if (els.refreshAnalyticsBtn) {
+    els.refreshAnalyticsBtn.addEventListener("click", fetchAnalytics);
+  }
+  if (els.exportAnalyticsBtn) {
+    els.exportAnalyticsBtn.addEventListener("click", () => {
+      if (!latestAnalytics) return;
+      const blob = new Blob([JSON.stringify(latestAnalytics, null, 2)], {
+        type: "application/json;charset=utf-8;",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `server_analytics_${analyticsRange}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+  }
+
   function redrawAllVisibleCharts() {
     if (!document.getElementById("panel-overview").classList.contains("hidden")) {
       drawMainStage();
+    }
+    if (!document.getElementById("panel-analytics").classList.contains("hidden")) {
+      drawAllAnalyticsCharts();
     }
     if (!document.getElementById("panel-services").classList.contains("hidden")) {
       drawServicesLatencyChart();
@@ -1962,6 +2751,12 @@
       const res = await fetch(
         `/api/dashboard?range=${encodeURIComponent(historyRange)}&node=${encodeURIComponent(activeNode)}`
       );
+      if (res.status === 401) {
+        pollingActive = false;
+        if (pollTimer) clearInterval(pollTimer);
+        window.location.replace("/login");
+        return;
+      }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
 
@@ -2339,6 +3134,40 @@
     await fetchDashboard();
   });
 
+  async function checkAuthSession() {
+    try {
+      const res = await fetch("/api/auth/me");
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.auth_enabled) {
+        if (!data.authenticated) {
+          window.location.replace("/login");
+          return;
+        }
+        if (els.sidebarAuthBar) {
+          els.sidebarAuthBar.classList.remove("hidden");
+        }
+        if (els.authUserLabel && data.user) {
+          els.authUserLabel.textContent = data.user;
+        }
+      }
+    } catch {
+      // ignore transient errors; main fetch will handle
+    }
+  }
+
+  if (els.logoutBtn) {
+    els.logoutBtn.addEventListener("click", async () => {
+      els.logoutBtn.disabled = true;
+      try {
+        await fetch("/api/auth/logout", { method: "POST" });
+      } finally {
+        window.location.replace("/login");
+      }
+    });
+  }
+
+  checkAuthSession();
   fetchDashboard();
   schedulePolling();
 })();

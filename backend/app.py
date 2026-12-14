@@ -9,14 +9,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Optional
 from urllib.parse import parse_qs, urlparse
 
+from auth import SessionAuthManager
 from collector import collect_snapshot, get_local_system_logs, signal_local_process
 from db import VMDatabaseBridge
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FRONTEND_DIR = os.path.abspath(os.path.join(PROJECT_ROOT, "frontend"))
 DB_BRIDGE = VMDatabaseBridge()
+AUTH = SessionAuthManager()
 _COLLECT_LOCK = threading.Lock()
-RANGE_MINUTES = {"15m": 15, "1h": 60, "24h": 1440}
+RANGE_MINUTES = {"15m": 15, "1h": 60, "24h": 1440, "7d": 10080}
 
 
 def safe_collect_snapshot() -> dict:
@@ -45,6 +47,9 @@ def _background_collector(interval_sec: int, stop_event: threading.Event) -> Non
             snap = safe_collect_snapshot()
             DB_BRIDGE.run_health_checks(snap)
             DB_BRIDGE.record_snapshot(snap)
+            vm_snap = DB_BRIDGE.get_vm_metrics()
+            if vm_snap:
+                DB_BRIDGE.record_snapshot(vm_snap)
         except Exception:
             pass
 
@@ -53,14 +58,26 @@ class MonitorRequestHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args) -> None:
         pass
 
-    def _send_json(self, payload: dict, status: int = 200) -> None:
+    def _send_json(self, payload: dict, status: int = 200, extra_headers: Optional[list] = None) -> None:
         raw = json.dumps(payload).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
+        if extra_headers:
+            for k, v in extra_headers:
+                self.send_header(k, v)
         self.end_headers()
         self.wfile.write(raw)
+
+    def _send_redirect(self, location: str) -> None:
+        self.send_response(302)
+        self.send_header("Location", location)
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+    def _current_session(self) -> Optional[dict]:
+        return AUTH.get_session(self.headers.get("Cookie"))
 
     def _serve_static(self, rel_path: str) -> None:
         if rel_path in ("", "/"):
@@ -94,6 +111,33 @@ class MonitorRequestHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         route = parsed.path
+        sess = self._current_session()
+
+        if route == "/api/auth/me":
+            self._send_json({
+                "auth_enabled": AUTH.enabled,
+                "authenticated": bool(sess),
+                "user": sess["user"] if sess else None,
+            })
+            return
+
+        if route in ("/login", "/login.html"):
+            if not AUTH.enabled or sess:
+                self._send_redirect("/")
+                return
+            self._serve_static("login.html")
+            return
+
+        if route in ("", "/", "/index.html"):
+            if AUTH.enabled and not sess:
+                self._send_redirect("/login")
+                return
+            self._serve_static("index.html")
+            return
+
+        if route.startswith("/api/") and not sess:
+            self._send_json({"error": "Authentication required"}, status=401)
+            return
 
         if route == "/api/dashboard":
             qs = parse_qs(parsed.query)
@@ -160,6 +204,14 @@ class MonitorRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"snapshots": rows, "database": DB_BRIDGE.get_status()})
             return
 
+        if route == "/api/analytics":
+            qs = parse_qs(parsed.query)
+            minutes = parse_range_minutes(qs) or 1440
+            host_filter = (qs.get("host", ["all"])[0] or "all").strip()
+            analytics = DB_BRIDGE.get_analytics(minutes=minutes, host_filter=host_filter)
+            self._send_json({"analytics": analytics, "database": DB_BRIDGE.get_status()})
+            return
+
         if route == "/api/logs":
             qs = parse_qs(parsed.query)
             source = (qs.get("source", ["wsl"])[0] or "wsl").strip().lower()
@@ -191,6 +243,34 @@ class MonitorRequestHandler(BaseHTTPRequestHandler):
             data = json.loads(body) if body else {}
         except json.JSONDecodeError:
             data = {}
+
+        if route == "/api/auth/login":
+            client_ip = self.client_address[0] if self.client_address else "127.0.0.1"
+            ok, status, msg, token, ttl = AUTH.authenticate(
+                username=str(data.get("username", "")),
+                password=str(data.get("password", "")),
+                client_ip=client_ip,
+                remember=bool(data.get("remember", False)),
+            )
+            if ok:
+                DB_BRIDGE.add_log(f"Operator '{AUTH.admin_user}' signed in from {client_ip}")
+                hdrs = [("Set-Cookie", AUTH.make_set_cookie(token, ttl))] if token else None
+                self._send_json({"ok": True, "user": AUTH.admin_user, "message": msg}, status=200, extra_headers=hdrs)
+            else:
+                DB_BRIDGE.add_log(f"Failed login attempt from {client_ip} (HTTP {status})")
+                self._send_json({"ok": False, "error": msg}, status=status)
+            return
+
+        if route == "/api/auth/logout":
+            user = AUTH.revoke(self.headers.get("Cookie"))
+            if user:
+                DB_BRIDGE.add_log(f"Operator '{user}' signed out")
+            self._send_json({"ok": True}, status=200, extra_headers=[("Set-Cookie", AUTH.make_clear_cookie())])
+            return
+
+        if not self._current_session():
+            self._send_json({"error": "Authentication required"}, status=401)
+            return
 
         if route == "/api/snapshots/record":
             snap = safe_collect_snapshot()
@@ -302,6 +382,9 @@ def main() -> None:
     initial_snap = safe_collect_snapshot()
     DB_BRIDGE.run_health_checks(initial_snap)
     DB_BRIDGE.record_snapshot(initial_snap)
+    initial_vm = DB_BRIDGE.get_vm_metrics()
+    if initial_vm:
+        DB_BRIDGE.record_snapshot(initial_vm)
 
     stop_event = threading.Event()
     collector_thread = threading.Thread(

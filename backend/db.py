@@ -2,6 +2,7 @@
 """Database connector for the VirtualBox VM database supporting fleet servers, service checks, alerts, webhooks, logs, and snapshots."""
 
 import json
+import math
 import os
 import socket
 import threading
@@ -898,3 +899,133 @@ class VMDatabaseBridge:
             clean = {k: v for k, v in r.items() if k != "_recorded_ts"}
             result.append(clean)
         return result
+
+    def get_analytics(self, minutes: int = 1440, host_filter: str = "all") -> Dict[str, Any]:
+        rpc = self._vm_rpc(
+            "analytics",
+            payload={"minutes": int(minutes), "host": host_filter or "all"},
+            timeout=3.0,
+        )
+        if rpc.get("ok"):
+            return rpc
+
+        # Offline fallback analytics from local memory buffer
+        cutoff_ts = time.time() - max(15, int(minutes)) * 60
+        with self._lock:
+            all_rows = [r for r in self._memory_buffer if r.get("_recorded_ts", 0) >= cutoff_ts]
+            rules = dict(self._fallback_rules)
+            alerts = [a for a in self._fallback_alerts if a.get("_created_ts", 0) >= cutoff_ts]
+            services = list(self._fallback_services)
+
+        hosts = sorted({r["hostname"] for r in all_rows})
+        rows = [r for r in all_rows if host_filter == "all" or r["hostname"] == host_filter]
+
+        def stats(vals: List[float]) -> Dict[str, Any]:
+            if not vals:
+                return {"min": 0.0, "avg": 0.0, "p50": 0.0, "p95": 0.0, "p99": 0.0, "max": 0.0, "stddev": 0.0, "current": 0.0}
+            sv = sorted(vals)
+            mean = sum(vals) / len(vals)
+            var = sum((v - mean) ** 2 for v in vals) / len(vals)
+            def pct(q: float) -> float:
+                pos = (len(sv) - 1) * (q / 100.0)
+                lo = int(math.floor(pos))
+                hi = min(len(sv) - 1, lo + 1)
+                return round(sv[lo] + (sv[hi] - sv[lo]) * (pos - lo), 2)
+            return {
+                "min": round(sv[0], 2),
+                "avg": round(mean, 2),
+                "p50": pct(50.0),
+                "p95": pct(95.0),
+                "p99": pct(99.0),
+                "max": round(sv[-1], 2),
+                "stddev": round(math.sqrt(var), 2),
+                "current": round(vals[-1], 2),
+            }
+
+        cpus = [float(r["cpu_percent"]) for r in rows]
+        mems = [float(r["mem_percent"]) for r in rows]
+        disks = [float(r["disk_percent"]) for r in rows]
+        loads = [float(r["load_1m"]) for r in rows]
+        cpu_s, mem_s, disk_s, load_s = stats(cpus), stats(mems), stats(disks), stats(loads)
+
+        timeline = [
+            {
+                "ts": r["recorded_at"],
+                "avg_cpu": round(float(r["cpu_percent"]), 1),
+                "max_cpu": round(float(r["cpu_percent"]), 1),
+                "avg_mem": round(float(r["mem_percent"]), 1),
+                "max_mem": round(float(r["mem_percent"]), 1),
+                "avg_disk": round(float(r["disk_percent"]), 1),
+                "samples": 1,
+                "has_anomaly": False,
+            }
+            for r in rows[-36:]
+        ]
+
+        bands = [("0-10%", 0, 10), ("10-25%", 10, 25), ("25-50%", 25, 50), ("50-75%", 50, 75), ("75-90%", 75, 90), ("90-100%", 90, 101)]
+        cpu_hist = [sum(1 for c in cpus if lo <= c < hi) for _, lo, hi in bands]
+        mem_hist = [sum(1 for m in mems if lo <= m < hi) for _, lo, hi in bands]
+
+        host_comparison = []
+        for hname in hosts:
+            hrows = [r for r in all_rows if r["hostname"] == hname]
+            cs = stats([float(r["cpu_percent"]) for r in hrows])
+            ms = stats([float(r["mem_percent"]) for r in hrows])
+            ds = stats([float(r["disk_percent"]) for r in hrows])
+            ls = stats([float(r["load_1m"]) for r in hrows])
+            host_comparison.append({
+                "hostname": hname,
+                "samples": len(hrows),
+                "avg_cpu": cs["avg"],
+                "p95_cpu": cs["p95"],
+                "max_cpu": cs["max"],
+                "avg_mem": ms["avg"],
+                "p95_mem": ms["p95"],
+                "max_mem": ms["max"],
+                "avg_disk": ds["avg"],
+                "avg_load": ls["avg"],
+            })
+
+        open_cnt = sum(1 for a in alerts if not a.get("acknowledged"))
+        uptimes = [
+            (s["checks_ok"] / s["checks_total"]) * 100.0
+            for s in services
+            if s.get("checks_total", 0) > 0
+        ]
+        svc_up = round(sum(uptimes) / len(uptimes), 1) if uptimes else 100.0
+        score = max(0, min(100, int(round(100.0 - open_cnt * 12.0))))
+
+        return {
+            "ok": True,
+            "fallback": True,
+            "window_minutes": int(minutes),
+            "host_filter": host_filter or "all",
+            "hosts": hosts,
+            "sample_count": len(rows),
+            "rules": rules,
+            "health_score": score,
+            "health_label": "Optimal" if score >= 90 else "Healthy" if score >= 75 else "Degraded",
+            "service_uptime_avg": svc_up,
+            "percentiles": {"cpu": cpu_s, "mem": mem_s, "disk": disk_s, "load_1m": load_s},
+            "timeline": timeline,
+            "anomalies": [],
+            "anomaly_count": 0,
+            "distribution": {"labels": [b[0] for b in bands], "cpu_counts": cpu_hist, "mem_counts": mem_hist},
+            "host_comparison": host_comparison,
+            "forecast": {
+                "mem": {"current": mem_s["current"], "warn_thr": rules["mem_warn"], "headroom": round(max(0.0, rules["mem_warn"] - mem_s["current"]), 1), "slope_per_hour": 0.0, "projected_24h": mem_s["current"], "hours_to_warn": None, "status": "Local buffer"},
+                "disk": {"current": disk_s["current"], "warn_thr": rules["disk_warn"], "headroom": round(max(0.0, rules["disk_warn"] - disk_s["current"]), 1), "slope_per_hour": 0.0, "projected_24h": disk_s["current"], "hours_to_warn": None, "status": "Local buffer"},
+            },
+            "incidents": {
+                "total": len(alerts),
+                "open": open_cnt,
+                "auto_recovered": sum(1 for a in alerts if a.get("auto_resolved")),
+                "manual_resolved": sum(1 for a in alerts if a.get("acknowledged") and not a.get("auto_resolved")),
+                "mttr_seconds": None,
+                "by_severity": {
+                    "CRITICAL": sum(1 for a in alerts if (a.get("severity") or "").upper() == "CRITICAL"),
+                    "WARN": sum(1 for a in alerts if (a.get("severity") or "").upper() != "CRITICAL"),
+                },
+                "by_metric": [],
+            },
+        }

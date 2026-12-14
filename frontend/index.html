@@ -40,6 +40,17 @@
             </span>
           </button>
 
+          <button type="button" role="tab" aria-selected="false" aria-controls="panel-analytics" id="tab-analytics" class="tab-btn" data-target="panel-analytics">
+            <span class="tab-btn-inner">
+              <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="18" y1="20" x2="18" y2="10"></line>
+                <line x1="12" y1="20" x2="12" y2="4"></line>
+                <line x1="6" y1="20" x2="6" y2="14"></line>
+              </svg>
+              <span>Analytics</span>
+            </span>
+          </button>
+
           <button type="button" role="tab" aria-selected="false" aria-controls="panel-servers" id="tab-servers" class="tab-btn" data-target="panel-servers">
             <span class="tab-btn-inner">
               <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -128,6 +139,14 @@
           <p class="topo-detail" id="arch-vm-detail">Persisting readings in VM</p>
         </div>
       </section>
+
+      <div class="sidebar-auth hidden" id="sidebar-auth-bar">
+        <div class="sidebar-auth-user">
+          <span class="muted-small">Signed in</span>
+          <strong class="mono-value" id="auth-user-label">admin</strong>
+        </div>
+        <button type="button" id="logout-btn" class="btn btn-secondary btn-sm">Sign out</button>
+      </div>
     </aside>
 
     <!-- PURE WHITE MAIN WORKSPACE -->
@@ -485,6 +504,219 @@
                     </tr>
                   </tbody>
                 </table>
+              </div>
+            </article>
+          </section>
+        </div>
+
+        <!-- TAB 1B: ANALYTICS & INSIGHTS -->
+        <div id="panel-analytics" role="tabpanel" aria-labelledby="tab-analytics" class="tab-panel hidden">
+          <div class="analytics-toolbar-bar">
+            <div>
+              <h2 class="analytics-page-title">Telemetry Analytics</h2>
+              <p class="card-helper" id="analytics-summary-line">Percentiles, spike detection, capacity forecast, and cross-host comparison</p>
+            </div>
+            <div class="toolbar">
+              <label class="interval-control" for="analytics-host-select">
+                <span>Host</span>
+                <select id="analytics-host-select" name="analytics-host-select">
+                  <option value="all" selected>All hosts</option>
+                </select>
+              </label>
+              <label class="interval-control" for="analytics-range-select">
+                <span>Window</span>
+                <select id="analytics-range-select" name="analytics-range-select">
+                  <option value="1h">Last 1 hour</option>
+                  <option value="24h" selected>Last 24 hours</option>
+                  <option value="7d">Last 7 days</option>
+                </select>
+              </label>
+              <span class="mono-value badge-tag" id="analytics-samples-badge">0 samples</span>
+              <button type="button" id="refresh-analytics-btn" class="btn btn-secondary btn-sm">Refresh</button>
+              <button type="button" id="export-analytics-btn" class="btn btn-secondary btn-sm">Export JSON</button>
+            </div>
+          </div>
+
+          <!-- 4-COLUMN ANALYTICS KPI STRIP -->
+          <section class="analytics-kpi-strip" aria-label="Analytics executive summary">
+            <article class="akpi-cell">
+              <div class="kpi-top">
+                <h3>Health score</h3>
+                <span class="status-badge online" id="an-health-badge">Optimal</span>
+              </div>
+              <div class="mono-value akpi-big" id="an-health-score">-- / 100</div>
+              <span class="mono-value muted-small" id="an-uptime-sub">Service uptime --%</span>
+            </article>
+
+            <article class="akpi-cell">
+              <div class="kpi-top">
+                <h3>CPU P95</h3>
+                <span class="mono-value muted-small" id="an-cpu-peak">Peak --%</span>
+              </div>
+              <div class="mono-value akpi-big" id="an-cpu-p95">--%</div>
+              <span class="mono-value muted-small" id="an-cpu-sub">Avg --% · σ --%</span>
+            </article>
+
+            <article class="akpi-cell">
+              <div class="kpi-top">
+                <h3>Memory P95</h3>
+                <span class="mono-value muted-small" id="an-mem-peak">Peak --%</span>
+              </div>
+              <div class="mono-value akpi-big" id="an-mem-p95">--%</div>
+              <span class="mono-value muted-small" id="an-mem-sub">Avg --% · Headroom --%</span>
+            </article>
+
+            <article class="akpi-cell">
+              <div class="kpi-top">
+                <h3>Incidents &amp; MTTR</h3>
+                <span class="mono-value muted-small" id="an-anomalies-pill">0 spikes</span>
+              </div>
+              <div class="mono-value akpi-big" id="an-incidents-total">0 alerts</div>
+              <span class="mono-value muted-small" id="an-mttr-sub">MTTR -- · 0 open</span>
+            </article>
+          </section>
+
+          <!-- GRAPH 1: ANOMALY & TREND ENVELOPE -->
+          <article class="workspace-panel" aria-labelledby="an-trend-heading">
+            <div class="panel-header">
+              <div>
+                <h2 id="an-trend-heading">Trend Envelope &amp; Anomaly Detection</h2>
+                <p class="card-helper" id="an-trend-hover">CPU avg &amp; peak band, RAM avg, alert threshold, and statistical spikes (&gt; μ + 2σ)</p>
+              </div>
+              <div class="chart-legend" aria-label="Trend envelope legend">
+                <span class="legend-item"><span class="legend-swatch cpu-swatch"></span>CPU avg &amp; peak</span>
+                <span class="legend-item"><span class="legend-swatch mem-swatch"></span>RAM avg</span>
+                <span class="legend-item"><span class="legend-swatch anomaly-swatch"></span>Anomaly</span>
+              </div>
+            </div>
+            <div class="tm-canvas-frame">
+              <canvas id="analytics-anomaly-chart" width="1020" height="250" aria-label="Trend envelope and anomaly timeline graph"></canvas>
+            </div>
+          </article>
+
+          <!-- GRAPH ROW 2: PERCENTILES + CROSS-HOST COMPARISON -->
+          <section class="analytics-grid-2" aria-label="Percentile and cross-host analytics graphs">
+            <article class="workspace-panel" aria-labelledby="an-pct-heading">
+              <div class="panel-header">
+                <div>
+                  <h2 id="an-pct-heading">Percentile Breakdown (P50 / P95 / Peak)</h2>
+                  <p class="card-helper">Statistical spread across CPU, Memory, and Disk</p>
+                </div>
+                <div class="chart-legend">
+                  <span class="legend-item"><span class="legend-swatch p50-swatch"></span>P50</span>
+                  <span class="legend-item"><span class="legend-swatch cpu-swatch"></span>P95</span>
+                  <span class="legend-item"><span class="legend-swatch disk-swatch"></span>Peak</span>
+                </div>
+              </div>
+              <div class="tm-canvas-frame">
+                <canvas id="analytics-percentile-chart" width="520" height="215" aria-label="Percentile breakdown bar chart"></canvas>
+              </div>
+            </article>
+
+            <article class="workspace-panel" aria-labelledby="an-host-heading">
+              <div class="panel-header">
+                <div>
+                  <h2 id="an-host-heading">Cross-Host Comparison</h2>
+                  <p class="card-helper">Side-by-side utilization across recorded nodes (WSL2 vs VirtualBox VM)</p>
+                </div>
+                <div class="chart-legend" id="an-host-legend"></div>
+              </div>
+              <div class="tm-canvas-frame">
+                <canvas id="analytics-host-chart" width="520" height="215" aria-label="Cross-host comparison bar chart"></canvas>
+              </div>
+            </article>
+          </section>
+
+          <!-- GRAPH ROW 3: DISTRIBUTION HISTOGRAM + CAPACITY FORECAST -->
+          <section class="analytics-grid-2" aria-label="Distribution and capacity forecast graphs">
+            <article class="workspace-panel" aria-labelledby="an-dist-heading">
+              <div class="panel-header">
+                <div>
+                  <h2 id="an-dist-heading">Utilization Distribution Histogram</h2>
+                  <p class="card-helper">Snapshot frequency across utilization bands</p>
+                </div>
+                <div class="chart-legend">
+                  <span class="legend-item"><span class="legend-swatch cpu-swatch"></span>CPU</span>
+                  <span class="legend-item"><span class="legend-swatch mem-solid-swatch"></span>RAM</span>
+                </div>
+              </div>
+              <div class="tm-canvas-frame">
+                <canvas id="analytics-dist-chart" width="520" height="215" aria-label="CPU and RAM distribution histogram"></canvas>
+              </div>
+            </article>
+
+            <article class="workspace-panel" aria-labelledby="an-forecast-heading">
+              <div class="panel-header">
+                <div>
+                  <h2 id="an-forecast-heading">Capacity Headroom &amp; 24h Forecast</h2>
+                  <p class="card-helper">Linear regression projection toward configured warning thresholds</p>
+                </div>
+              </div>
+              <div class="tm-canvas-frame">
+                <canvas id="analytics-forecast-chart" width="520" height="215" aria-label="Memory and disk capacity forecast graph"></canvas>
+              </div>
+            </article>
+          </section>
+
+          <!-- BOTTOM ROW: DETECTED ANOMALIES + INCIDENT BREAKDOWN -->
+          <section class="analytics-grid-2" aria-label="Detected anomalies and incident breakdown">
+            <article class="workspace-panel" aria-labelledby="an-spikes-heading">
+              <div class="panel-header">
+                <div>
+                  <h2 id="an-spikes-heading">Detected Anomalies &amp; Breaches</h2>
+                  <p class="card-helper">Snapshots exceeding μ + 2σ (+5% min delta) or alert thresholds</p>
+                </div>
+                <span class="mono-value badge-tag" id="an-spikes-count">0 detected</span>
+              </div>
+              <div class="table-scroll">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Time</th>
+                      <th scope="col">Host</th>
+                      <th scope="col">Metric</th>
+                      <th scope="col" class="num-col">Value</th>
+                      <th scope="col" class="num-col">Baseline</th>
+                      <th scope="col">Reason</th>
+                    </tr>
+                  </thead>
+                  <tbody id="an-anomalies-tbody">
+                    <tr>
+                      <td colspan="6" class="state-cell">No anomalies detected in the selected window.</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </article>
+
+            <article class="workspace-panel" aria-labelledby="an-inc-heading">
+              <div class="panel-header">
+                <div>
+                  <h2 id="an-inc-heading">Incident &amp; Recovery Breakdown</h2>
+                  <p class="card-helper">Alert volume by severity, resolution path, and affected metric</p>
+                </div>
+                <span class="mono-value badge-tag" id="an-inc-mttr-badge">MTTR --</span>
+              </div>
+              <dl class="incident-stat-row">
+                <div>
+                  <dt>Critical</dt>
+                  <dd class="mono-value" id="an-inc-crit">0</dd>
+                </div>
+                <div>
+                  <dt>Warning</dt>
+                  <dd class="mono-value" id="an-inc-warn">0</dd>
+                </div>
+                <div>
+                  <dt>Auto-recovered</dt>
+                  <dd class="mono-value" id="an-inc-auto">0</dd>
+                </div>
+                <div>
+                  <dt>Manual resolved</dt>
+                  <dd class="mono-value" id="an-inc-manual">0</dd>
+                </div>
+              </dl>
+              <div class="incident-bars" id="an-incident-metric-bars">
+                <p class="muted-small">No incidents recorded in this window.</p>
               </div>
             </article>
           </section>

@@ -3,6 +3,7 @@
 
 import hmac
 import json
+import math
 import os
 import platform
 import shutil
@@ -13,6 +14,7 @@ import sqlite3
 import subprocess
 import threading
 import time
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 
@@ -498,6 +500,413 @@ def prune_old_snapshots(cur: sqlite3.Cursor, days: int) -> int:
         (f"-{max(1, int(days))} days",),
     )
     return cur.rowcount
+
+
+def _parse_ts(ts_str: Optional[str]) -> Optional[float]:
+    if not ts_str:
+        return None
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
+        try:
+            return datetime.strptime(str(ts_str)[:19], fmt).timestamp()
+        except ValueError:
+            continue
+    return None
+
+
+def _percentile(sorted_vals: List[float], q: float) -> float:
+    if not sorted_vals:
+        return 0.0
+    if len(sorted_vals) == 1:
+        return round(sorted_vals[0], 2)
+    pos = (len(sorted_vals) - 1) * (q / 100.0)
+    lo = int(math.floor(pos))
+    hi = min(len(sorted_vals) - 1, lo + 1)
+    frac = pos - lo
+    return round(sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * frac, 2)
+
+
+def _metric_stats(vals: List[float]) -> Dict[str, Any]:
+    if not vals:
+        return {"min": 0.0, "avg": 0.0, "p50": 0.0, "p95": 0.0, "p99": 0.0, "max": 0.0, "stddev": 0.0, "current": 0.0}
+    sv = sorted(vals)
+    n = len(vals)
+    mean = sum(vals) / n
+    var = sum((v - mean) ** 2 for v in vals) / n
+    return {
+        "min": round(sv[0], 2),
+        "avg": round(mean, 2),
+        "p50": _percentile(sv, 50.0),
+        "p95": _percentile(sv, 95.0),
+        "p99": _percentile(sv, 99.0),
+        "max": round(sv[-1], 2),
+        "stddev": round(math.sqrt(var), 2),
+        "current": round(vals[-1], 2),
+    }
+
+
+def _linear_forecast(ts_vals: List[Tuple[float, float]], warn_thr: float) -> Dict[str, Any]:
+    if not ts_vals:
+        return {
+            "current": 0.0,
+            "warn_thr": warn_thr,
+            "headroom": round(warn_thr, 1),
+            "slope_per_hour": 0.0,
+            "projected_24h": 0.0,
+            "hours_to_warn": None,
+            "status": "No samples",
+        }
+    current = ts_vals[-1][1]
+    headroom = round(max(0.0, warn_thr - current), 1)
+    if len(ts_vals) < 3:
+        return {
+            "current": round(current, 1),
+            "warn_thr": warn_thr,
+            "headroom": headroom,
+            "slope_per_hour": 0.0,
+            "projected_24h": round(current, 1),
+            "hours_to_warn": None,
+            "status": "Collecting baseline",
+        }
+    t0 = ts_vals[0][0]
+    xs = [(t - t0) / 3600.0 for t, _ in ts_vals]  # hours
+    ys = [v for _, v in ts_vals]
+    span_h = xs[-1] - xs[0]
+    if span_h < 0.01:
+        return {
+            "current": round(current, 1),
+            "warn_thr": warn_thr,
+            "headroom": headroom,
+            "slope_per_hour": 0.0,
+            "projected_24h": round(current, 1),
+            "hours_to_warn": None,
+            "status": "Stable",
+        }
+    mx = sum(xs) / len(xs)
+    my = sum(ys) / len(ys)
+    denom = sum((x - mx) ** 2 for x in xs)
+    slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / denom if denom > 0 else 0.0
+    projected_24h = max(0.0, min(100.0, current + slope * 24.0))
+    hours_to_warn = None
+    if current >= warn_thr:
+        status = "Above warning"
+        hours_to_warn = 0.0
+    elif slope > 0.05:
+        hours_to_warn = round((warn_thr - current) / slope, 1)
+        status = f"~{hours_to_warn}h to warn" if hours_to_warn < 720 else "Slow growth"
+    elif slope < -0.05:
+        status = "Trending down"
+    else:
+        status = "Stable"
+    return {
+        "current": round(current, 1),
+        "warn_thr": warn_thr,
+        "headroom": headroom,
+        "slope_per_hour": round(slope, 3),
+        "projected_24h": round(projected_24h, 1),
+        "hours_to_warn": hours_to_warn,
+        "status": status,
+    }
+
+
+def compute_analytics(cur: sqlite3.Cursor, minutes: int = 1440, host_filter: str = "all") -> Dict[str, Any]:
+    win_min = max(15, min(1440 * 30, int(minutes or 1440)))
+    cur.execute(
+        "SELECT DISTINCT hostname FROM metric_snapshots WHERE recorded_at >= datetime('now', ?) ORDER BY hostname ASC",
+        (f"-{win_min} minutes",),
+    )
+    hosts = [r[0] for r in cur.fetchall()]
+
+    if host_filter and host_filter != "all":
+        cur.execute(
+            """
+            SELECT id, hostname, cpu_percent, load_1m, mem_percent, disk_percent, recorded_at
+            FROM metric_snapshots
+            WHERE recorded_at >= datetime('now', ?) AND hostname = ?
+            ORDER BY id ASC
+            """,
+            (f"-{win_min} minutes", host_filter),
+        )
+    else:
+        cur.execute(
+            """
+            SELECT id, hostname, cpu_percent, load_1m, mem_percent, disk_percent, recorded_at
+            FROM metric_snapshots
+            WHERE recorded_at >= datetime('now', ?)
+            ORDER BY id ASC
+            """,
+            (f"-{win_min} minutes",),
+        )
+    rows = cur.fetchall()
+
+    cur.execute(
+        "SELECT cpu_warn, mem_warn, disk_warn, COALESCE(cpu_crit, 90.0), COALESCE(mem_crit, 92.0), COALESCE(disk_crit, 95.0) FROM alert_rules WHERE id = 1"
+    )
+    rr = cur.fetchone() or (75.0, 80.0, 85.0, 90.0, 92.0, 95.0)
+    rules = {
+        "cpu_warn": float(rr[0]),
+        "mem_warn": float(rr[1]),
+        "disk_warn": float(rr[2]),
+        "cpu_crit": float(rr[3]),
+        "mem_crit": float(rr[4]),
+        "disk_crit": float(rr[5]),
+    }
+
+    cpus = [float(r[2]) for r in rows]
+    loads = [float(r[3]) for r in rows]
+    mems = [float(r[4]) for r in rows]
+    disks = [float(r[5]) for r in rows]
+
+    cpu_stats = _metric_stats(cpus)
+    mem_stats = _metric_stats(mems)
+    disk_stats = _metric_stats(disks)
+    load_stats = _metric_stats(loads)
+
+    # Time-bucketed trend timeline (up to 36 buckets)
+    timeline: List[Dict[str, Any]] = []
+    if rows:
+        bucket_count = min(36, len(rows))
+        step = len(rows) / float(bucket_count)
+        for bi in range(bucket_count):
+            start = int(bi * step)
+            end = max(start + 1, int((bi + 1) * step))
+            chunk = rows[start:end]
+            if not chunk:
+                continue
+            c_vals = [float(x[2]) for x in chunk]
+            m_vals = [float(x[4]) for x in chunk]
+            d_vals = [float(x[5]) for x in chunk]
+            timeline.append({
+                "ts": chunk[-1][6],
+                "avg_cpu": round(sum(c_vals) / len(c_vals), 1),
+                "max_cpu": round(max(c_vals), 1),
+                "avg_mem": round(sum(m_vals) / len(m_vals), 1),
+                "max_mem": round(max(m_vals), 1),
+                "avg_disk": round(sum(d_vals) / len(d_vals), 1),
+                "samples": len(chunk),
+                "has_anomaly": False,
+            })
+
+    # Statistical anomaly detection (z > 2.0 + >=5% delta OR threshold breach)
+    anomalies: List[Dict[str, Any]] = []
+    cpu_mean, cpu_sd = cpu_stats["avg"], cpu_stats["stddev"]
+    mem_mean, mem_sd = mem_stats["avg"], mem_stats["stddev"]
+    for idx, r in enumerate(rows):
+        sid, hname, cval, _, mval, _, ts = r
+        cval = float(cval)
+        mval = float(mval)
+        c_z = ((cval - cpu_mean) / cpu_sd) if cpu_sd > 0.25 else 0.0
+        m_z = ((mval - mem_mean) / mem_sd) if mem_sd > 0.25 else 0.0
+        flagged = False
+        if (c_z >= 2.0 and (cval - cpu_mean) >= 5.0) or cval >= rules["cpu_warn"]:
+            flagged = True
+            anomalies.append({
+                "id": sid,
+                "recorded_at": ts,
+                "hostname": hname,
+                "metric": "CPU",
+                "value": round(cval, 1),
+                "baseline": round(cpu_mean, 1),
+                "z_score": round(c_z, 2),
+                "reason": "Threshold breach" if cval >= rules["cpu_warn"] else f"+{round(c_z, 1)}σ spike",
+            })
+        elif (m_z >= 2.0 and (mval - mem_mean) >= 5.0) or mval >= rules["mem_warn"]:
+            flagged = True
+            anomalies.append({
+                "id": sid,
+                "recorded_at": ts,
+                "hostname": hname,
+                "metric": "Memory",
+                "value": round(mval, 1),
+                "baseline": round(mem_mean, 1),
+                "z_score": round(m_z, 2),
+                "reason": "Threshold breach" if mval >= rules["mem_warn"] else f"+{round(m_z, 1)}σ spike",
+            })
+        if flagged and timeline:
+            b_idx = min(len(timeline) - 1, int((idx / max(1, len(rows))) * len(timeline)))
+            timeline[b_idx]["has_anomaly"] = True
+
+    # Utilization distribution histogram
+    bands = [
+        ("0-10%", 0.0, 10.0),
+        ("10-25%", 10.0, 25.0),
+        ("25-50%", 25.0, 50.0),
+        ("50-75%", 50.0, 75.0),
+        ("75-90%", 75.0, 90.0),
+        ("90-100%", 90.0, 101.0),
+    ]
+    dist_labels = [b[0] for b in bands]
+    cpu_hist = [0] * len(bands)
+    mem_hist = [0] * len(bands)
+    for c in cpus:
+        for i, (_, lo, hi) in enumerate(bands):
+            if lo <= c < hi:
+                cpu_hist[i] += 1
+                break
+    for m in mems:
+        for i, (_, lo, hi) in enumerate(bands):
+            if lo <= m < hi:
+                mem_hist[i] += 1
+                break
+
+    # Cross-host comparison (always across all hosts in window)
+    cur.execute(
+        """
+        SELECT hostname, cpu_percent, load_1m, mem_percent, disk_percent
+        FROM metric_snapshots
+        WHERE recorded_at >= datetime('now', ?)
+        ORDER BY id ASC
+        """,
+        (f"-{win_min} minutes",),
+    )
+    by_host: Dict[str, Dict[str, List[float]]] = {}
+    for hr in cur.fetchall():
+        entry = by_host.setdefault(hr[0], {"cpu": [], "load": [], "mem": [], "disk": []})
+        entry["cpu"].append(float(hr[1]))
+        entry["load"].append(float(hr[2]))
+        entry["mem"].append(float(hr[3]))
+        entry["disk"].append(float(hr[4]))
+
+    host_comparison: List[Dict[str, Any]] = []
+    for hname in sorted(by_host.keys()):
+        d = by_host[hname]
+        cs = _metric_stats(d["cpu"])
+        ms = _metric_stats(d["mem"])
+        ds = _metric_stats(d["disk"])
+        ls = _metric_stats(d["load"])
+        host_comparison.append({
+            "hostname": hname,
+            "samples": len(d["cpu"]),
+            "avg_cpu": cs["avg"],
+            "p95_cpu": cs["p95"],
+            "max_cpu": cs["max"],
+            "avg_mem": ms["avg"],
+            "p95_mem": ms["p95"],
+            "max_mem": ms["max"],
+            "avg_disk": ds["avg"],
+            "avg_load": ls["avg"],
+        })
+
+    # Capacity forecasts (Memory & Disk linear regression on a single consistent host)
+    forecast_host = host_filter if (host_filter and host_filter != "all") else (
+        max(by_host.keys(), key=lambda h: len(by_host[h]["cpu"])) if by_host else "all"
+    )
+    fc_rows = [r for r in rows if forecast_host == "all" or r[1] == forecast_host]
+    mem_ts_pairs: List[Tuple[float, float]] = []
+    disk_ts_pairs: List[Tuple[float, float]] = []
+    for r in fc_rows:
+        t_sec = _parse_ts(r[6])
+        if t_sec is not None:
+            mem_ts_pairs.append((t_sec, float(r[4])))
+            disk_ts_pairs.append((t_sec, float(r[5])))
+    forecast = {
+        "host": forecast_host,
+        "mem": _linear_forecast(mem_ts_pairs, rules["mem_warn"]),
+        "disk": _linear_forecast(disk_ts_pairs, rules["disk_warn"]),
+    }
+
+    # Incident & Alert Analytics
+    cur.execute(
+        """
+        SELECT severity, metric_name, acknowledged, auto_resolved, created_at, resolved_at
+        FROM alert_events
+        WHERE created_at >= datetime('now', ?)
+        """,
+        (f"-{win_min} minutes",),
+    )
+    alert_rows = cur.fetchall()
+    sev_counts = {"CRITICAL": 0, "WARN": 0}
+    metric_counts: Dict[str, int] = {}
+    open_cnt = 0
+    auto_rec_cnt = 0
+    manual_res_cnt = 0
+    recovery_secs: List[float] = []
+
+    for sev, mname, ack, auto_res, c_at, r_at in alert_rows:
+        s_key = "CRITICAL" if (sev or "").upper() == "CRITICAL" else "WARN"
+        sev_counts[s_key] += 1
+        metric_counts[mname] = metric_counts.get(mname, 0) + 1
+        if not ack:
+            open_cnt += 1
+        elif auto_res:
+            auto_rec_cnt += 1
+        else:
+            manual_res_cnt += 1
+        if c_at and r_at:
+            t1 = _parse_ts(c_at)
+            t2 = _parse_ts(r_at)
+            if t1 is not None and t2 is not None and t2 >= t1:
+                recovery_secs.append(t2 - t1)
+
+    mttr_sec = round(sum(recovery_secs) / len(recovery_secs), 1) if recovery_secs else None
+    by_metric = [
+        {"metric": k, "count": v}
+        for k, v in sorted(metric_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:6]
+    ]
+
+    # Service uptime avg
+    cur.execute("SELECT checks_total, checks_ok FROM service_monitors")
+    svc_rows = cur.fetchall()
+    uptimes = [
+        (int(ok) / int(tot)) * 100.0
+        for tot, ok in svc_rows
+        if tot and int(tot) > 0
+    ]
+    service_uptime_avg = round(sum(uptimes) / len(uptimes), 1) if uptimes else 100.0
+
+    # Transparent Health / Stability Score (0-100)
+    score = 100.0
+    score -= min(30.0, open_cnt * 12.0)
+    score -= min(25.0, (100.0 - service_uptime_avg) * 0.8)
+    if cpu_stats["p95"] > rules["cpu_warn"]:
+        score -= min(20.0, (cpu_stats["p95"] - rules["cpu_warn"]) * 0.8)
+    if mem_stats["p95"] > rules["mem_warn"]:
+        score -= min(20.0, (mem_stats["p95"] - rules["mem_warn"]) * 0.8)
+    if disk_stats["current"] > rules["disk_warn"]:
+        score -= min(15.0, (disk_stats["current"] - rules["disk_warn"]) * 1.0)
+    health_score = max(0, min(100, int(round(score))))
+    health_label = (
+        "Optimal" if health_score >= 90 else
+        "Healthy" if health_score >= 75 else
+        "Degraded" if health_score >= 50 else
+        "Critical"
+    )
+
+    return {
+        "ok": True,
+        "window_minutes": win_min,
+        "host_filter": host_filter or "all",
+        "hosts": hosts,
+        "sample_count": len(rows),
+        "rules": rules,
+        "health_score": health_score,
+        "health_label": health_label,
+        "service_uptime_avg": service_uptime_avg,
+        "percentiles": {
+            "cpu": cpu_stats,
+            "mem": mem_stats,
+            "disk": disk_stats,
+            "load_1m": load_stats,
+        },
+        "timeline": timeline,
+        "anomalies": list(reversed(anomalies[-15:])),
+        "anomaly_count": len(anomalies),
+        "distribution": {
+            "labels": dist_labels,
+            "cpu_counts": cpu_hist,
+            "mem_counts": mem_hist,
+        },
+        "host_comparison": host_comparison,
+        "forecast": forecast,
+        "incidents": {
+            "total": len(alert_rows),
+            "open": open_cnt,
+            "auto_recovered": auto_rec_cnt,
+            "manual_resolved": manual_res_cnt,
+            "mttr_seconds": mttr_sec,
+            "by_severity": sev_counts,
+            "by_metric": by_metric,
+        },
+    }
 
 
 def init_db() -> None:
@@ -1108,6 +1517,11 @@ class VMDbHandler(socketserver.StreamRequestHandler):
                 remaining = cur.fetchone()[0]
                 size_kb = round(os.path.getsize(DB_FILE) / 1024.0, 1) if os.path.exists(DB_FILE) else 0.0
                 resp = {"ok": True, "deleted": deleted, "remaining": remaining, "db_size_kb": size_kb}
+
+            elif action == "analytics":
+                minutes = int(p.get("minutes", 1440))
+                host_filter = str(p.get("host", "all") or "all").strip()
+                resp = compute_analytics(cur, minutes=minutes, host_filter=host_filter)
 
             else:
                 resp = {"ok": False, "error": f"Unknown action: {action}"}
